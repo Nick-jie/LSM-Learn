@@ -152,6 +152,24 @@ class Config {
     return it->second == "true" || it->second == "True";
   }
 
+  std::vector<int> GetIntList(const std::string& key,
+                              const std::vector<int>& fallback) const {
+    auto it = values_.find(key);
+    if (it == values_.end()) return fallback;
+    std::vector<int> parsed;
+    std::string current;
+    for (char c : it->second) {
+      if ((c >= '0' && c <= '9') || c == '-') {
+        current.push_back(c);
+      } else if (!current.empty()) {
+        parsed.push_back(std::stoi(current));
+        current.clear();
+      }
+    }
+    if (!current.empty()) parsed.push_back(std::stoi(current));
+    return parsed.empty() ? fallback : parsed;
+  }
+
  private:
   void Load(const std::string& path) {
     std::ifstream in(path);
@@ -424,9 +442,16 @@ int main(int argc, char** argv) {
     const double point_ratio = config.GetDouble("workload.point_ratio", 0.5);
     const double positive_ratio =
         config.GetDouble("workload.point_positive_ratio", 0.8);
-    const int short_min = config.GetInt("workload.range_lengths.short", 10);
-    const int short_max = 100;
-    std::uniform_int_distribution<int> range_len_dist(short_min, short_max);
+    std::vector<std::vector<int>> range_buckets = {
+        config.GetIntList("workload.range_lengths.short", {10, 100}),
+        config.GetIntList("workload.range_lengths.medium", {100, 1000}),
+        config.GetIntList("workload.range_lengths.long", {1000, 10000})};
+    for (std::vector<int>& bucket : range_buckets) {
+      if (bucket.size() == 1) bucket.push_back(bucket[0]);
+      if (bucket[0] > bucket[1]) std::swap(bucket[0], bucket[1]);
+    }
+    std::uniform_int_distribution<size_t> range_bucket_dist(
+        0, range_buckets.size() - 1);
 
     uint64_t query_id = 0;
     uint64_t write_key = 100000000000000000ULL;
@@ -458,6 +483,10 @@ int main(int argc, char** argv) {
           end_key = start_key;
         } else {
           const size_t index = key_dist(rng);
+          const std::vector<int>& bucket =
+              range_buckets[range_bucket_dist(rng)];
+          std::uniform_int_distribution<int> range_len_dist(bucket[0],
+                                                            bucket[1]);
           range_len = range_len_dist(rng);
           start_key = keys[index];
           const size_t end_index =
