@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "db/filename.h"
+#include "db/lsm_export.h"
 #include "db/log_reader.h"
 #include "db/log_writer.h"
 #include "db/memtable.h"
@@ -561,6 +562,23 @@ std::string Version::DebugString() const {
     }
   }
   return r;
+}
+
+void Version::ExportLiveFileMeta(std::vector<LsmFileMetaExport>* out) const {
+  out->clear();
+  for (int level = 0; level < config::kNumLevels; level++) {
+    const std::vector<FileMetaData*>& files = files_[level];
+    for (size_t i = 0; i < files.size(); i++) {
+      const FileMetaData* f = files[i];
+      LsmFileMetaExport meta;
+      meta.level = level;
+      meta.file_number = f->number;
+      meta.file_size = f->file_size;
+      meta.smallest_key = f->smallest.user_key().ToString();
+      meta.largest_key = f->largest.user_key().ToString();
+      out->push_back(meta);
+    }
+  }
 }
 
 // A helper class so we can efficiently apply a whole sequence
@@ -1162,6 +1180,11 @@ int64_t VersionSet::NumLevelBytes(int level) const {
   assert(level >= 0);
   assert(level < config::kNumLevels);
   return TotalFileSize(current_->files_[level]);
+}
+
+void VersionSet::ExportLiveFileMeta(
+    std::vector<LsmFileMetaExport>* out) const {
+  current_->ExportLiveFileMeta(out);
 }
 
 int64_t VersionSet::MaxNextLevelOverlappingBytes() {

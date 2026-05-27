@@ -25,6 +25,8 @@ class TableCache;
 class Version;
 class VersionEdit;
 class VersionSet;
+struct LsmQueryEstimate;
+struct LsmStateExport;
 
 class DBImpl : public DB {
  public:
@@ -65,6 +67,10 @@ class DBImpl : public DB {
   // Return the maximum overlapping data (in bytes) at next level for any
   // file at a level >= 1.
   int64_t TEST_MaxNextLevelOverlappingBytes();
+
+  void ExportLsmState(LsmStateExport* out);
+  LsmQueryEstimate EstimateLsmQuery(const Slice& start_key,
+                                    const Slice& end_key);
 
   // Record a sample of bytes read at the specified internal key.
   // Samples are taken approximately once every config::kReadBytesPeriod

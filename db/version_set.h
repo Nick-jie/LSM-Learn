@@ -38,6 +38,7 @@ class TableCache;
 class Version;
 class VersionSet;
 class WritableFile;
+struct LsmFileMetaExport;
 
 // Return the smallest index i such that files[i]->largest >= key.
 // Return files.size() if there is no such file.
@@ -113,6 +114,8 @@ class Version {
 
   // Return a human readable string that describes this version's contents.
   std::string DebugString() const;
+
+  void ExportLiveFileMeta(std::vector<LsmFileMetaExport>* out) const;
 
  private:
   friend class Compaction;
@@ -207,6 +210,8 @@ class VersionSet {
 
   // Return the combined file size of all files at the specified level.
   int64_t NumLevelBytes(int level) const;
+
+  void ExportLiveFileMeta(std::vector<LsmFileMetaExport>* out) const;
 
   // Return the last sequence number.
   uint64_t LastSequence() const { return last_sequence_; }

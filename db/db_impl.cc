@@ -16,6 +16,7 @@
 #include "db/db_iter.h"
 #include "db/dbformat.h"
 #include "db/filename.h"
+#include "db/lsm_export.h"
 #include "db/log_reader.h"
 #include "db/log_writer.h"
 #include "db/memtable.h"
@@ -1116,6 +1117,66 @@ Iterator* DBImpl::TEST_NewInternalIterator() {
 int64_t DBImpl::TEST_MaxNextLevelOverlappingBytes() {
   MutexLock l(&mutex_);
   return versions_->MaxNextLevelOverlappingBytes();
+}
+
+void DBImpl::ExportLsmState(LsmStateExport* out) {
+  MutexLock l(&mutex_);
+  out->num_levels = config::kNumLevels;
+  out->files.clear();
+  versions_->ExportLiveFileMeta(&out->files);
+  for (int level = 0; level < config::kNumLevels; level++) {
+    out->files_per_level[level] = versions_->NumLevelFiles(level);
+    out->bytes_per_level[level] = versions_->NumLevelBytes(level);
+    out->compaction_stats[level].micros = stats_[level].micros;
+    out->compaction_stats[level].bytes_read = stats_[level].bytes_read;
+    out->compaction_stats[level].bytes_written = stats_[level].bytes_written;
+  }
+  out->memtable_bytes = mem_ == nullptr ? 0 : mem_->ApproximateMemoryUsage();
+  out->has_immutable_memtable = imm_ != nullptr;
+  out->immutable_memtable_bytes =
+      imm_ == nullptr ? 0 : imm_->ApproximateMemoryUsage();
+  out->needs_compaction = versions_->NeedsCompaction();
+  out->max_next_level_overlapping_bytes =
+      versions_->MaxNextLevelOverlappingBytes();
+}
+
+LsmQueryEstimate DBImpl::EstimateLsmQuery(const Slice& start_key,
+                                          const Slice& end_key) {
+  MutexLock l(&mutex_);
+  std::vector<LsmFileMetaExport> files;
+  versions_->ExportLiveFileMeta(&files);
+
+  LsmQueryEstimate estimate;
+  const Comparator* cmp = user_comparator();
+  for (size_t i = 0; i < files.size(); i++) {
+    const LsmFileMetaExport& file = files[i];
+    const Slice smallest(file.smallest_key);
+    const Slice largest(file.largest_key);
+    if (cmp->Compare(largest, start_key) < 0 ||
+        cmp->Compare(smallest, end_key) > 0) {
+      continue;
+    }
+
+    estimate.candidate_sstables++;
+    estimate.range_overlap_sstables++;
+    estimate.candidate_bytes += file.file_size;
+    estimate.candidate_sstables_per_level[file.level]++;
+    if (file.level == 0) {
+      estimate.l0_overlap_degree++;
+    }
+  }
+
+  for (int level = 0; level < config::kNumLevels; level++) {
+    if (estimate.candidate_sstables_per_level[level] > 0) {
+      estimate.levels_checked++;
+    }
+  }
+
+  const int memory_iterators = 1 + (imm_ == nullptr ? 0 : 1);
+  estimate.estimated_iterator_count =
+      estimate.candidate_sstables + memory_iterators;
+  estimate.estimated_iterator_merge_fan_in = estimate.estimated_iterator_count;
+  return estimate;
 }
 
 Status DBImpl::Get(const ReadOptions& options, const Slice& key,
