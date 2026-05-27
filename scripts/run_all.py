@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,7 +51,38 @@ def main() -> int:
         logger.info("[OK] dry run finished")
         return 0
 
-    logger.info("Full pipeline execution will be implemented by later milestones.")
+    dataset_cfg = Path("configs/datasets.yaml")
+    if not args.skip_dataset:
+        subprocess.check_call([sys.executable, "scripts/gen_datasets.py", "--config", str(dataset_cfg), "--out", "data"])
+    subprocess.check_call(["cmake", "-S", ".", "-B", "build", "-DLEVELDB_BUILD_TESTS=OFF", "-DLEVELDB_BUILD_BENCHMARKS=ON"])
+    subprocess.check_call(["cmake", "--build", "build", "--target", "lsm_bench"])
+    if not args.skip_bench:
+        subprocess.check_call(["build/lsm_bench", "--config", args.config, "--out", str(out_dir)])
+    if not args.skip_features:
+        subprocess.check_call(
+            [
+                sys.executable,
+                "scripts/build_features.py",
+                "--trace",
+                str(out_dir / "raw/query_trace.csv"),
+                "--state",
+                str(out_dir / "raw/state_snapshots.csv"),
+                "--out",
+                str(out_dir / "features"),
+            ]
+        )
+    results = ensure_dir(out_dir / "results")
+    samples = out_dir / "features/samples.csv"
+    if args.only in {None, "rq1"}:
+        subprocess.check_call([sys.executable, "scripts/train_eval.py", "--config", "configs/experiments/rq1.yaml", "--samples", str(samples), "--out", str(results / "rq1_summary.csv")])
+    if args.only in {None, "rq2"}:
+        subprocess.check_call([sys.executable, "scripts/train_eval.py", "--config", "configs/experiments/rq2.yaml", "--samples", str(samples), "--out", str(results / "rq2_ablation.csv")])
+    if args.only in {None, "rq3"}:
+        subprocess.check_call([sys.executable, "scripts/online_replay.py", "--config", "configs/experiments/rq3.yaml", "--samples", str(samples), "--out", str(results / "rq3_window_metrics.csv")])
+    if args.only in {None, "rq4"}:
+        subprocess.check_call([sys.executable, "scripts/online_replay.py", "--config", "configs/experiments/rq4.yaml", "--samples", str(samples), "--out", str(results / "rq4_overhead.csv")])
+    subprocess.check_call([sys.executable, "scripts/plot_results.py", "--results", str(results), "--out", str(out_dir / "figures")])
+    logger.info("[OK] pipeline finished")
     return 0
 
 
