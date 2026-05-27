@@ -1,0 +1,14 @@
+experiment: rq3
+model: xgboost
+methods: [LL-Static, LL-Periodic, LL-Full]
+drift_scenarios: [workload, layout, mixed]
+window_metric: MAPE
+periodic_update:
+  interval_windows: 10
+drift_detection:
+  lambda_x: 0.5
+  lambda_e: 0.5
+  delta_1: 0.2
+  delta_2: 0.5
+  context_window_size: 10
+  recovery_epsilon: 0.1

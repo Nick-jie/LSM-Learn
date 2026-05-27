@@ -1,0 +1,9 @@
+experiment: rq4
+model: xgboost
+methods: [LL-Static, LL-Periodic, LL-Always, LL-Full]
+metrics: [MAPE, P95APE, CBR, overhead_ratio]
+periodic_update:
+  interval_windows: 10
+cost_aware:
+  cbr_threshold: 0.0
+  max_update_budget_s: null

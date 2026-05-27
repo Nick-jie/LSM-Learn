@@ -1,0 +1,5 @@
+experiment: rq2
+model: xgboost
+feature_settings: [W, W+G, W+L, W+Q, W+L+Q+R]
+query_types: [point, range]
+metrics: [MAE, RMSE, MAPE]

@@ -1,0 +1,9 @@
+leveldb:
+  create_if_missing: true
+  compression: false
+  bloom_bits_per_key: 10
+  write_buffer_size_mb: 64
+  max_file_size_mb: 8
+  block_cache_mb: 512
+  block_size_kb: 4
+  restart_interval: 16

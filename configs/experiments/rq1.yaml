@@ -1,0 +1,10 @@
+experiment: rq1
+models: [xgboost]
+methods: [TCM, WO-ML, SA-ML, LL-Full]
+query_types: [point, range, overall]
+metrics: [MAE, RMSE, MAPE, P95APE]
+split:
+  mode: random
+  train_ratio: 0.6
+  valid_ratio: 0.2
+  test_ratio: 0.2

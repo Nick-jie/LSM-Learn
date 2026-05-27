@@ -1,0 +1,41 @@
+seed: 0
+datasets:
+  Syn-U:
+    type: synthetic
+    distribution: uniform
+    num_records: 1000000
+    key_space: 1000000000
+    value_size_bytes: 128
+  Syn-P:
+    type: synthetic
+    distribution: poisson
+    num_records: 1000000
+    key_space: 1000000000
+    lambda: 10000000
+    value_size_bytes: 128
+  Syn-G:
+    type: synthetic
+    distribution: skewed_gaussian
+    num_records: 1000000
+    key_space: 1000000000
+    mean: 32000000
+    std: 12000000
+    value_size_bytes: 128
+  Syn-H:
+    type: synthetic
+    distribution: hotspot
+    num_records: 1000000
+    key_space: 1000000000
+    hotspot_ratio: 0.1
+    hotspot_record_ratio: 0.8
+    value_size_bytes: 128
+  Ind-1:
+    type: industrial
+    path: ""
+    key_column: key
+    value_column: value
+  Ind-2:
+    type: industrial
+    path: ""
+    key_column: key
+    value_column: value

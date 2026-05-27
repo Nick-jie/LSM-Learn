@@ -6,3 +6,12 @@
 # Build directory.
 build/
 out/
+
+# LSM-Learn experiment artifacts.
+data/
+outputs/
+tmp/
+*.ldbtmp/
+*.leveldb/
+__pycache__/
+*.pyc

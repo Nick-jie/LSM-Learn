@@ -1,0 +1,44 @@
+run_id: run_001
+seed: 0
+output_dir: outputs/run_001
+
+dataset:
+  name: Syn-U
+  path: data/synthetic/Syn-U.csv
+
+leveldb:
+  create_if_missing: true
+  compression: false
+  bloom_bits_per_key: 10
+  write_buffer_size_mb: 64
+  max_file_size_mb: 8
+  block_cache_mb: 512
+  block_size_kb: 4
+  restart_interval: 16
+
+load:
+  batch_size: 1000
+  compact_after_load: false
+
+workload:
+  name: hotspot
+  num_windows: 100
+  queries_per_window: 1000
+  read_write_ratio: 0.9
+  point_ratio: 0.5
+  range_ratio: 0.5
+  point_positive_ratio: 0.8
+  range_lengths:
+    short: [10, 100]
+    medium: [100, 1000]
+    long: [1000, 10000]
+
+drift:
+  enabled: true
+  scenario: mixed
+  pre_drift_windows: [1, 30]
+  drift_windows: [31, 50]
+  post_drift_windows: [51, 100]
+
+snapshot:
+  interval_queries: 1000
