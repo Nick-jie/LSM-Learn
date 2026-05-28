@@ -45,6 +45,26 @@ def mean(values: list[float]) -> float:
     return statistics.mean(values) if values else 0.0
 
 
+def union_columns(rows: list[dict[str, Any]]) -> list[str]:
+    preferred = [
+        "figure",
+        "task",
+        "dataset",
+        "model",
+        "feature_setting",
+        "MAPE",
+        "R2",
+        "MAE",
+        "RMSE",
+        "P95APE",
+        "num_runs",
+        "num_samples",
+        "num_test_samples",
+    ]
+    seen = {key for row in rows for key in row}
+    return [key for key in preferred if key in seen] + sorted(seen.difference(preferred))
+
+
 def split_random(rows: list[dict[str, str]], seed: int, train_ratio: float = 0.8) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     shuffled = list(rows)
     random.Random(seed).shuffle(shuffled)
@@ -314,7 +334,7 @@ def main() -> int:
     fig2 = batch_point_dataset_metrics(batch_out, args.split_seed)
     fig3 = model_comparison(range_out, batch_out, args.split_seed)
     long_rows = fig1 + fig2 + fig3
-    write_csv(out_dir / "rq2_figures_long_metrics.csv", long_rows, list(long_rows[0].keys()))
+    write_csv(out_dir / "rq2_figures_long_metrics.csv", long_rows, union_columns(long_rows))
 
     fig1_mape = metric_map(fig1, "dataset", "feature_setting", "MAPE")
     fig1_r2 = metric_map(fig1, "dataset", "feature_setting", "R2")

@@ -160,15 +160,19 @@ def make_regressor(name: str, feature_names: list[str]) -> Regressor:
             from sklearn.neural_network import MLPRegressor
             from sklearn.pipeline import make_pipeline
             from sklearn.preprocessing import StandardScaler
+            from sklearn.compose import TransformedTargetRegressor
 
-            return make_pipeline(
-                StandardScaler(),
-                MLPRegressor(
-                    hidden_layer_sizes=(64, 32),
-                    max_iter=500,
-                    random_state=0,
-                    early_stopping=True,
+            return TransformedTargetRegressor(
+                regressor=make_pipeline(
+                    StandardScaler(),
+                    MLPRegressor(
+                        hidden_layer_sizes=(64, 32),
+                        max_iter=500,
+                        random_state=0,
+                        early_stopping=True,
+                    ),
                 ),
+                transformer=StandardScaler(),
             )
         if lowered in {"xgboost", "xgb"}:
             try:
