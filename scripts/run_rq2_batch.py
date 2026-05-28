@@ -239,7 +239,7 @@ def evaluate_run(
             if setting in {"W", "W+Q", "Full"}:
                 apes = []
                 for row, observed, predicted in zip(test, y_true, pred):
-                    ape = abs(observed - predicted) / max(1e-9, abs(observed)) * 100.0
+                    ape = abs(observed - predicted) / max(1.0, abs(observed)) * 100.0
                     apes.append(ape)
                     prediction_rows.append(
                         {

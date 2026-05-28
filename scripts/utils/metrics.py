@@ -14,7 +14,7 @@ def rmse(y_true: list[float], y_pred: list[float]) -> float:
 
 
 def ape_values(y_true: list[float], y_pred: list[float]) -> list[float]:
-    return [abs(a - b) / max(1e-9, abs(a)) * 100.0 for a, b in zip(y_true, y_pred)]
+    return [abs(a - b) / max(1.0, abs(a)) * 100.0 for a, b in zip(y_true, y_pred)]
 
 
 def mape(y_true: list[float], y_pred: list[float]) -> float:
