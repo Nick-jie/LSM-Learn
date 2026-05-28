@@ -234,8 +234,11 @@ struct WindowPhase {
 };
 
 WindowPhase PhaseForWindow(const Config& config, int window) {
-  const int drift_begin = config.GetInt("drift.drift_windows", 31);
-  const int drift_end = 50;
+  std::vector<int> drift = config.GetIntList("drift.drift_windows", {31, 50});
+  if (drift.size() == 1) drift.push_back(drift[0]);
+  if (drift[0] > drift[1]) std::swap(drift[0], drift[1]);
+  const int drift_begin = drift[0];
+  const int drift_end = drift[1];
   if (window < drift_begin) return {"pre_drift", false};
   if (window <= drift_end) return {"drift", true};
   return {"post_drift", false};
@@ -448,7 +451,6 @@ int main(int argc, char** argv) {
     WriteHeader(&snapshots, kStateColumns, std::size(kStateColumns));
 
     std::mt19937_64 rng(seed);
-    std::uniform_int_distribution<size_t> key_dist(0, keys.size() - 1);
     std::uniform_real_distribution<double> unit(0.0, 1.0);
     const int num_windows = config.GetInt("workload.num_windows", 100);
     const int queries_per_window =
@@ -518,6 +520,7 @@ int main(int argc, char** argv) {
         std::string start_key;
         std::string end_key;
         int range_len = 0;
+        std::uniform_int_distribution<size_t> key_dist(0, keys.size() - 1);
         if (point) {
           if (unit(rng) < positive_ratio) {
             start_key = keys[key_dist(rng)];
