@@ -149,6 +149,8 @@ class TraditionalCostModel:
 
 def make_regressor(name: str, feature_names: list[str]) -> Regressor:
     lowered = name.lower()
+    if lowered in {"mean", "constant", "mean_baseline"}:
+        return MeanRegressor()
     if lowered == "tcm":
         return TraditionalCostModel(feature_names)
     try:
