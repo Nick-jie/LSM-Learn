@@ -45,6 +45,44 @@ def mean(values: list[float]) -> float:
     return statistics.mean(values) if values else 0.0
 
 
+def std(values: list[float]) -> float:
+    return statistics.stdev(values) if len(values) > 1 else 0.0
+
+
+def se(values: list[float]) -> float:
+    return std(values) / (len(values) ** 0.5) if values else 0.0
+
+
+def summarize_metric(values: list[float]) -> dict[str, float]:
+    return {
+        "mean": mean(values),
+        "std": std(values),
+        "se": se(values),
+    }
+
+
+def write_errorbar_wide(
+    path: Path,
+    key_name: str,
+    keys: list[str],
+    columns: list[str],
+    stats: dict[tuple[str, str], dict[str, float]],
+) -> None:
+    rows = []
+    output_columns = [key_name]
+    for column in columns:
+        output_columns.extend([f"{column}_mean", f"{column}_std", f"{column}_se"])
+    for key in keys:
+        row: dict[str, Any] = {key_name: key}
+        for column in columns:
+            item = stats.get((key, column), {})
+            row[f"{column}_mean"] = item.get("mean", "")
+            row[f"{column}_std"] = item.get("std", "")
+            row[f"{column}_se"] = item.get("se", "")
+        rows.append(row)
+    write_csv(path, rows, output_columns)
+
+
 def union_columns(rows: list[dict[str, Any]]) -> list[str]:
     preferred = [
         "figure",
@@ -53,10 +91,20 @@ def union_columns(rows: list[dict[str, Any]]) -> list[str]:
         "model",
         "feature_setting",
         "MAPE",
+        "MAPE_std",
+        "MAPE_se",
         "R2",
+        "R2_std",
+        "R2_se",
         "MAE",
+        "MAE_std",
+        "MAE_se",
         "RMSE",
+        "RMSE_std",
+        "RMSE_se",
         "P95APE",
+        "P95APE_std",
+        "P95APE_se",
         "num_runs",
         "num_samples",
         "num_test_samples",
@@ -109,18 +157,18 @@ def range_dataset_metrics(range_out: Path) -> list[dict[str, Any]]:
                     "task": "Range",
                     "dataset": dataset,
                     "feature_setting": setting,
-                    "MAPE": mean([as_float(row["MAPE"]) for row in subset]),
-                    "R2": mean([as_float(row["R2"]) for row in subset]),
-                    "MAE": mean([as_float(row["MAE"]) for row in subset]),
-                    "RMSE": mean([as_float(row["RMSE"]) for row in subset]),
-                    "P95APE": mean([as_float(row["P95APE"]) for row in subset]),
                     "num_runs": len(subset),
                 }
             )
+            for metric in ["MAPE", "R2", "MAE", "RMSE", "P95APE"]:
+                stats = summarize_metric([as_float(row[metric]) for row in subset])
+                output[-1][metric] = stats["mean"]
+                output[-1][f"{metric}_std"] = stats["std"]
+                output[-1][f"{metric}_se"] = stats["se"]
     return output
 
 
-def batch_point_dataset_metrics(batch_out: Path, split_seed: int) -> list[dict[str, Any]]:
+def batch_point_dataset_metrics(batch_out: Path, split_seeds: list[int]) -> list[dict[str, Any]]:
     output = []
     for dataset in DATASETS:
         dataset_rows: list[dict[str, str]] = []
@@ -136,22 +184,25 @@ def batch_point_dataset_metrics(batch_out: Path, split_seed: int) -> list[dict[s
         if manifest is None or not dataset_rows:
             raise FileNotFoundError(f"missing batch point samples for {dataset}")
         for setting in FEATURE_ORDER:
-            metrics = evaluate_rows(dataset_rows, manifest, setting, "xgboost", split_seed)
-            output.append(
-                {
-                    "figure": "Fig2",
-                    "task": "BatchPoint-256",
-                    "dataset": dataset,
-                    "feature_setting": setting,
-                    "MAPE": metrics["MAPE"],
-                    "R2": metrics["R2"],
-                    "MAE": metrics["MAE"],
-                    "RMSE": metrics["RMSE"],
-                    "P95APE": metrics["P95APE"],
-                    "num_samples": len(dataset_rows),
-                    "num_test_samples": max(1, len(dataset_rows) - int(0.8 * len(dataset_rows))),
-                }
-            )
+            repeats = [
+                evaluate_rows(dataset_rows, manifest, setting, "xgboost", split_seed)
+                for split_seed in split_seeds
+            ]
+            row: dict[str, Any] = {
+                "figure": "Fig2",
+                "task": "BatchPoint-256",
+                "dataset": dataset,
+                "feature_setting": setting,
+                "num_repeats": len(repeats),
+                "num_samples": len(dataset_rows),
+                "num_test_samples": max(1, len(dataset_rows) - int(0.8 * len(dataset_rows))),
+            }
+            for metric in ["MAPE", "R2", "MAE", "RMSE", "P95APE"]:
+                stats = summarize_metric([float(item[metric]) for item in repeats])
+                row[metric] = stats["mean"]
+                row[f"{metric}_std"] = stats["std"]
+                row[f"{metric}_se"] = stats["se"]
+            output.append(row)
     return output
 
 
@@ -179,7 +230,7 @@ def load_batch_point_samples(batch_out: Path) -> tuple[list[dict[str, str]], dic
     return rows, manifest
 
 
-def model_comparison(range_out: Path, batch_out: Path, split_seed: int) -> list[dict[str, Any]]:
+def model_comparison(range_out: Path, batch_out: Path, split_seeds: list[int]) -> list[dict[str, Any]]:
     tasks = {
         "Range": load_range_samples(range_out),
         "BatchPoint-256": load_batch_point_samples(batch_out),
@@ -187,26 +238,37 @@ def model_comparison(range_out: Path, batch_out: Path, split_seed: int) -> list[
     output = []
     for model_name in MODELS:
         for task_name, (rows, manifest) in tasks.items():
-            metrics = evaluate_rows(rows, manifest, "Full", model_name, split_seed)
-            output.append(
-                {
-                    "figure": "Fig3",
-                    "model": MODEL_LABELS[model_name],
-                    "task": task_name,
-                    "feature_setting": "Full",
-                    "MAPE": metrics["MAPE"],
-                    "R2": metrics["R2"],
-                    "MAE": metrics["MAE"],
-                    "RMSE": metrics["RMSE"],
-                    "P95APE": metrics["P95APE"],
-                    "num_samples": len(rows),
-                    "num_test_samples": max(1, len(rows) - int(0.8 * len(rows))),
-                }
-            )
+            repeats = [
+                evaluate_rows(rows, manifest, "Full", model_name, split_seed)
+                for split_seed in split_seeds
+            ]
+            row: dict[str, Any] = {
+                "figure": "Fig3",
+                "model": MODEL_LABELS[model_name],
+                "task": task_name,
+                "feature_setting": "Full",
+                "num_repeats": len(repeats),
+                "num_samples": len(rows),
+                "num_test_samples": max(1, len(rows) - int(0.8 * len(rows))),
+            }
+            for metric in ["MAPE", "R2", "MAE", "RMSE", "P95APE"]:
+                stats = summarize_metric([float(item[metric]) for item in repeats])
+                row[metric] = stats["mean"]
+                row[f"{metric}_std"] = stats["std"]
+                row[f"{metric}_se"] = stats["se"]
+            output.append(row)
     return output
 
 
-def render_grouped_bar(path: Path, title: str, y_label: str, keys: list[str], columns: list[str], values: dict[tuple[str, str], float]) -> None:
+def render_grouped_bar(
+    path: Path,
+    title: str,
+    y_label: str,
+    keys: list[str],
+    columns: list[str],
+    values: dict[tuple[str, str], float],
+    errors: dict[tuple[str, str], float] | None = None,
+) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -219,7 +281,19 @@ def render_grouped_bar(path: Path, title: str, y_label: str, keys: list[str], co
     for idx, column in enumerate(columns):
         offsets = [item + (idx - (len(columns) - 1) / 2) * width for item in x]
         heights = [values.get((key, column), 0.0) for key in keys]
-        ax.bar(offsets, heights, width=width, label=column, color=colors[idx % len(colors)], edgecolor="black", linewidth=0.45)
+        yerr = [errors.get((key, column), 0.0) for key in keys] if errors else None
+        ax.bar(
+            offsets,
+            heights,
+            yerr=yerr,
+            capsize=2.5 if errors else 0.0,
+            error_kw={"elinewidth": 0.8, "capthick": 0.8},
+            width=width,
+            label=column,
+            color=colors[idx % len(colors)],
+            edgecolor="black",
+            linewidth=0.45,
+        )
     ax.set_title(title)
     ax.set_ylabel(y_label)
     ax.set_xticks(x)
@@ -235,6 +309,17 @@ def render_grouped_bar(path: Path, title: str, y_label: str, keys: list[str], co
 def metric_map(rows: list[dict[str, Any]], row_key: str, col_key: str, metric: str) -> dict[tuple[str, str], float]:
     return {
         (str(row[row_key]), str(row[col_key])): float(row[metric])
+        for row in rows
+    }
+
+
+def metric_stats_map(rows: list[dict[str, Any]], row_key: str, col_key: str, metric: str) -> dict[tuple[str, str], dict[str, float]]:
+    return {
+        (str(row[row_key]), str(row[col_key])): {
+            "mean": float(row[metric]),
+            "std": float(row.get(f"{metric}_std", 0.0)),
+            "se": float(row.get(f"{metric}_se", 0.0)),
+        }
         for row in rows
     }
 
@@ -283,8 +368,10 @@ def write_report(
         "- `fig1_range_ablation_mape.csv` / `fig1_range_ablation_r2.csv`：Fig. 1 两个 panel 的 wide-format 数据。",
         "- `fig2_batch_point_ablation_mape.csv` / `fig2_batch_point_ablation_r2.csv`：Fig. 2 两个 panel 的 wide-format 数据。",
         "- `fig3_model_comparison_mape.csv` / `fig3_model_comparison_r2.csv`：Fig. 3 两个 panel 的 wide-format 数据。",
-        "- `rq2_figures_long_metrics.csv`：所有图的 long-format 指标，包含 MAE/RMSE/P95APE。",
-        "- `figures/*.png` 和 `figures/*.pdf`：示意图，仅用于确认数据形态和绘图布局。",
+        "- `*_errorbar.csv`：每个 panel 的 mean/std/se 宽表，可直接用于绘制误差棒。",
+        "- `*_std.csv` / `*_se.csv`：每个 panel 的独立 STD/SE 宽表。",
+        "- `rq2_figures_long_metrics.csv`：所有图的 long-format 指标，包含 MAE/RMSE/P95APE 及其 std/se。",
+        "- `figures/*.png` 和 `figures/*.pdf`：带 SE 误差棒的示意图，仅用于确认数据形态和绘图布局。",
         "",
         "## 简要结果分析",
         "",
@@ -308,7 +395,8 @@ def write_report(
             "",
             "## 绘图建议",
             "",
-            "- 正式论文图建议使用 grouped bar chart，误差线可后续基于 long-format 表按 seed 或 dataset 计算。",
+            "- 正式论文图建议使用 grouped bar chart，误差线推荐使用 mean ± SE；如希望展示跨 seed/split 波动，可使用 mean ± STD。",
+            "- Fig. 1 的误差来自 3 个 dataset-specific seeds；Fig. 2 和 Fig. 3 的误差来自多个 pooled random holdout split。",
             "- MAPE panel 的 Y 轴越低越好；R2 panel 的 Y 轴越高越好。",
             "- Fig. 1 和 Fig. 2 的 X 轴固定为四个数据集，柱为 W/W+G/W+L/W+Q/Full。",
             "- Fig. 3 的 X 轴固定为模型，柱为 Range 和 BatchPoint-256。",
@@ -323,16 +411,18 @@ def main() -> int:
     parser.add_argument("--batch-out", default="outputs/batch_point_lookup_002")
     parser.add_argument("--out", default="outputs/rq2_plot_source_tables")
     parser.add_argument("--split-seed", type=int, default=0)
+    parser.add_argument("--split-seeds", default="0,1,2,3,4")
     args = parser.parse_args()
 
     out_dir = ensure_dir(args.out)
     figures_dir = ensure_dir(out_dir / "figures")
     range_out = Path(args.range_out)
     batch_out = Path(args.batch_out)
+    split_seeds = [int(item.strip()) for item in args.split_seeds.split(",") if item.strip()]
 
     fig1 = range_dataset_metrics(range_out)
-    fig2 = batch_point_dataset_metrics(batch_out, args.split_seed)
-    fig3 = model_comparison(range_out, batch_out, args.split_seed)
+    fig2 = batch_point_dataset_metrics(batch_out, split_seeds)
+    fig3 = model_comparison(range_out, batch_out, split_seeds)
     long_rows = fig1 + fig2 + fig3
     write_csv(out_dir / "rq2_figures_long_metrics.csv", long_rows, union_columns(long_rows))
 
@@ -342,6 +432,12 @@ def main() -> int:
     fig2_r2 = metric_map(fig2, "dataset", "feature_setting", "R2")
     fig3_mape = metric_map(fig3, "model", "task", "MAPE")
     fig3_r2 = metric_map(fig3, "model", "task", "R2")
+    fig1_mape_stats = metric_stats_map(fig1, "dataset", "feature_setting", "MAPE")
+    fig1_r2_stats = metric_stats_map(fig1, "dataset", "feature_setting", "R2")
+    fig2_mape_stats = metric_stats_map(fig2, "dataset", "feature_setting", "MAPE")
+    fig2_r2_stats = metric_stats_map(fig2, "dataset", "feature_setting", "R2")
+    fig3_mape_stats = metric_stats_map(fig3, "model", "task", "MAPE")
+    fig3_r2_stats = metric_stats_map(fig3, "model", "task", "R2")
 
     write_wide(out_dir / "fig1_range_ablation_mape.csv", "dataset", DATASETS, FEATURE_ORDER, fig1_mape)
     write_wide(out_dir / "fig1_range_ablation_r2.csv", "dataset", DATASETS, FEATURE_ORDER, fig1_r2)
@@ -349,13 +445,41 @@ def main() -> int:
     write_wide(out_dir / "fig2_batch_point_ablation_r2.csv", "dataset", DATASETS, FEATURE_ORDER, fig2_r2)
     write_wide(out_dir / "fig3_model_comparison_mape.csv", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_mape)
     write_wide(out_dir / "fig3_model_comparison_r2.csv", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_r2)
+    write_errorbar_wide(out_dir / "fig1_range_ablation_mape_errorbar.csv", "dataset", DATASETS, FEATURE_ORDER, fig1_mape_stats)
+    write_errorbar_wide(out_dir / "fig1_range_ablation_r2_errorbar.csv", "dataset", DATASETS, FEATURE_ORDER, fig1_r2_stats)
+    write_errorbar_wide(out_dir / "fig2_batch_point_ablation_mape_errorbar.csv", "dataset", DATASETS, FEATURE_ORDER, fig2_mape_stats)
+    write_errorbar_wide(out_dir / "fig2_batch_point_ablation_r2_errorbar.csv", "dataset", DATASETS, FEATURE_ORDER, fig2_r2_stats)
+    write_errorbar_wide(out_dir / "fig3_model_comparison_mape_errorbar.csv", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_mape_stats)
+    write_errorbar_wide(out_dir / "fig3_model_comparison_r2_errorbar.csv", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_r2_stats)
+    for filename, key_name, keys, columns, stats in [
+        ("fig1_range_ablation_mape", "dataset", DATASETS, FEATURE_ORDER, fig1_mape_stats),
+        ("fig1_range_ablation_r2", "dataset", DATASETS, FEATURE_ORDER, fig1_r2_stats),
+        ("fig2_batch_point_ablation_mape", "dataset", DATASETS, FEATURE_ORDER, fig2_mape_stats),
+        ("fig2_batch_point_ablation_r2", "dataset", DATASETS, FEATURE_ORDER, fig2_r2_stats),
+        ("fig3_model_comparison_mape", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_mape_stats),
+        ("fig3_model_comparison_r2", "model", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_r2_stats),
+    ]:
+        write_wide(
+            out_dir / f"{filename}_std.csv",
+            key_name,
+            keys,
+            columns,
+            {(row, column): item["std"] for (row, column), item in stats.items()},
+        )
+        write_wide(
+            out_dir / f"{filename}_se.csv",
+            key_name,
+            keys,
+            columns,
+            {(row, column): item["se"] for (row, column), item in stats.items()},
+        )
 
-    render_grouped_bar(figures_dir / "fig1a_range_ablation_mape", "Fig. 1a Range Query Feature Ablation", "MAPE (%)", DATASETS, FEATURE_ORDER, fig1_mape)
-    render_grouped_bar(figures_dir / "fig1b_range_ablation_r2", "Fig. 1b Range Query Feature Ablation", "R2", DATASETS, FEATURE_ORDER, fig1_r2)
-    render_grouped_bar(figures_dir / "fig2a_batch_point_ablation_mape", "Fig. 2a Batch Point Feature Ablation", "MAPE (%)", DATASETS, FEATURE_ORDER, fig2_mape)
-    render_grouped_bar(figures_dir / "fig2b_batch_point_ablation_r2", "Fig. 2b Batch Point Feature Ablation", "R2", DATASETS, FEATURE_ORDER, fig2_r2)
-    render_grouped_bar(figures_dir / "fig3a_model_comparison_mape", "Fig. 3a Model Comparison", "MAPE (%)", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_mape)
-    render_grouped_bar(figures_dir / "fig3b_model_comparison_r2", "Fig. 3b Model Comparison", "R2", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_r2)
+    render_grouped_bar(figures_dir / "fig1a_range_ablation_mape", "Fig. 1a Range Query Feature Ablation", "MAPE (%)", DATASETS, FEATURE_ORDER, fig1_mape, {(key, col): item["se"] for (key, col), item in fig1_mape_stats.items()})
+    render_grouped_bar(figures_dir / "fig1b_range_ablation_r2", "Fig. 1b Range Query Feature Ablation", "R2", DATASETS, FEATURE_ORDER, fig1_r2, {(key, col): item["se"] for (key, col), item in fig1_r2_stats.items()})
+    render_grouped_bar(figures_dir / "fig2a_batch_point_ablation_mape", "Fig. 2a Batch Point Feature Ablation", "MAPE (%)", DATASETS, FEATURE_ORDER, fig2_mape, {(key, col): item["se"] for (key, col), item in fig2_mape_stats.items()})
+    render_grouped_bar(figures_dir / "fig2b_batch_point_ablation_r2", "Fig. 2b Batch Point Feature Ablation", "R2", DATASETS, FEATURE_ORDER, fig2_r2, {(key, col): item["se"] for (key, col), item in fig2_r2_stats.items()})
+    render_grouped_bar(figures_dir / "fig3a_model_comparison_mape", "Fig. 3a Model Comparison", "MAPE (%)", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_mape, {(key, col): item["se"] for (key, col), item in fig3_mape_stats.items()})
+    render_grouped_bar(figures_dir / "fig3b_model_comparison_r2", "Fig. 3b Model Comparison", "R2", [MODEL_LABELS[name] for name in MODELS], ["Range", "BatchPoint-256"], fig3_r2, {(key, col): item["se"] for (key, col), item in fig3_r2_stats.items()})
     write_report(out_dir, fig1, fig2, fig3, range_out, batch_out)
     print(f"[OK] RQ2 plot source tables written to {out_dir}")
     return 0
