@@ -81,36 +81,70 @@ class LinearRegressor:
 
 
 class TraditionalCostModel:
+    AVG_RECORD_BYTES = 160.0
+    BLOCK_BYTES = 4096.0
+
     def __init__(self, feature_names: list[str]) -> None:
         self.feature_names = feature_names
         self.scale = 1.0
+        self.intercept = 0.0
 
     def _score_one(self, row: list[float]) -> float:
         values = dict(zip(self.feature_names, row))
+        l0_runs = values.get("feature_num_files_L0", 0.0)
+        active_disk_levels = sum(
+            1.0 for level in range(1, 7) if values.get(f"feature_num_files_L{level}", 0.0) > 0.0
+        )
+        lookup_runs = max(1.0, l0_runs + active_disk_levels)
+
+        batch_size = values.get("feature_batch_size", 0.0)
+        if batch_size > 0.0:
+            positive_ratio = values.get("feature_point_positive_ratio", 0.5)
+            negative_ratio = values.get("feature_point_negative_ratio", 1.0 - positive_ratio)
+            expected_hit_depth = max(1.0, active_disk_levels / 2.0)
+            return max(
+                1.0,
+                batch_size * (negative_ratio * lookup_runs + positive_ratio * expected_hit_depth),
+            )
+
         is_range = values.get("feature_query_type", 0.0)
         if is_range >= 0.5:
-            return (
-                1.0
-                + values.get("feature_range_len", 0.0)
-                + 2.0 * values.get("feature_range_overlap_sstables", 0.0)
-                + values.get("feature_estimated_iterator_count", 0.0)
-                + values.get("feature_estimated_iterator_merge_fan_in", 0.0)
-            )
+            range_len = values.get("feature_range_len", 0.0)
+            scan_pages = math.ceil(range_len * self.AVG_RECORD_BYTES / self.BLOCK_BYTES)
+            return max(1.0, lookup_runs + scan_pages)
+
+        positive = values.get("feature_point_lookup_positive", 0.0)
+        negative = values.get("feature_point_lookup_negative", 0.0)
+        if positive > 0.0 or negative > 0.0:
+            expected_hit_depth = max(1.0, active_disk_levels / 2.0)
+            return max(1.0, negative * lookup_runs + positive * expected_hit_depth)
+
         return (
             1.0
+            + l0_runs
+            + active_disk_levels
             + values.get("feature_num_levels", 0.0)
-            + values.get("feature_candidate_sstables_total", 0.0)
-            + values.get("feature_l0_overlap_degree", 0.0)
         )
 
     def fit(self, x: list[list[float]], y: list[float]) -> None:
         scores = [self._score_one(row) for row in x]
-        mean_score = statistics.mean(scores) if scores else 1.0
-        mean_target = statistics.mean(y) if y else 0.0
-        self.scale = mean_target / max(1e-9, mean_score)
+        if not scores or not y:
+            self.scale = 1.0
+            self.intercept = 0.0
+            return
+        mean_score = statistics.mean(scores)
+        mean_target = statistics.mean(y)
+        variance = sum((score - mean_score) ** 2 for score in scores)
+        if variance <= 1e-9:
+            self.scale = mean_target / max(1e-9, mean_score)
+            self.intercept = 0.0
+            return
+        covariance = sum((score - mean_score) * (target - mean_target) for score, target in zip(scores, y))
+        self.scale = covariance / variance
+        self.intercept = mean_target - self.scale * mean_score
 
     def predict(self, x: list[list[float]]) -> list[float]:
-        return [max(0.0, self.scale * self._score_one(row)) for row in x]
+        return [max(0.0, self.intercept + self.scale * self._score_one(row)) for row in x]
 
 
 def make_regressor(name: str, feature_names: list[str]) -> Regressor:
@@ -122,6 +156,20 @@ def make_regressor(name: str, feature_names: list[str]) -> Regressor:
             from sklearn.ensemble import RandomForestRegressor
 
             return RandomForestRegressor(n_estimators=100, max_depth=20, random_state=0)
+        if lowered in {"mlp", "neural_network"}:
+            from sklearn.neural_network import MLPRegressor
+            from sklearn.pipeline import make_pipeline
+            from sklearn.preprocessing import StandardScaler
+
+            return make_pipeline(
+                StandardScaler(),
+                MLPRegressor(
+                    hidden_layer_sizes=(64, 32),
+                    max_iter=500,
+                    random_state=0,
+                    early_stopping=True,
+                ),
+            )
         if lowered in {"xgboost", "xgb"}:
             try:
                 from xgboost import XGBRegressor

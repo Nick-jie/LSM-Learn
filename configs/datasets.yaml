@@ -11,7 +11,7 @@ datasets:
     distribution: poisson
     num_records: 1000000
     key_space: 1000000000
-    lambda: 10000000
+    gap_lambda: 667
     value_size_bytes: 128
   Syn-G:
     type: synthetic

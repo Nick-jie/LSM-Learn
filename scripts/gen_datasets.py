@@ -20,6 +20,43 @@ def payload(size: int, rng: random.Random) -> str:
     return "".join(rng.choice(alphabet) for _ in range(size))
 
 
+def sample_poisson(lam: float, rng: random.Random) -> int:
+    if lam <= 0:
+        return 0
+    if lam > 40.0:
+        return max(0, int(rng.gauss(lam, lam**0.5)))
+    threshold = 2.718281828459045 ** (-lam)
+    count = 0
+    product = 1.0
+    while product > threshold:
+        count += 1
+        product *= rng.random()
+    return count - 1
+
+
+def poisson_gap_keys(spec: dict, rng: random.Random, num_records: int, key_space: int) -> list[int]:
+    gap_lambda = float(spec.get("gap_lambda", key_space / max(1, num_records * 1.5)))
+    keys: list[int] = []
+    current = int(spec.get("start_key", 0))
+    seen: set[int] = set()
+    while len(keys) < num_records and current < key_space:
+        current += max(1, sample_poisson(gap_lambda, rng))
+        if current >= key_space:
+            break
+        if current in seen:
+            continue
+        seen.add(current)
+        keys.append(current)
+    while len(keys) < num_records:
+        key = rng.randrange(key_space)
+        if key in seen:
+            continue
+        seen.add(key)
+        keys.append(key)
+    rng.shuffle(keys)
+    return keys
+
+
 def sample_key(spec: dict, rng: random.Random) -> int:
     key_space = int(spec.get("key_space", 1_000_000_000))
     distribution = spec.get("distribution", "uniform")
@@ -55,11 +92,16 @@ def generate_synthetic(name: str, spec: dict, out_dir: Path, seed: int) -> None:
     seen: set[str] = set()
     min_key: int | None = None
     max_key: int | None = None
+    poisson_keys = (
+        poisson_gap_keys(spec, rng, num_records, key_space)
+        if spec.get("distribution") == "poisson"
+        else []
+    )
     with output.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(["key", "value"])
         while len(seen) < num_records:
-            key_int = sample_key(spec, rng)
+            key_int = poisson_keys[len(seen)] if poisson_keys else sample_key(spec, rng)
             key = fixed_key(key_int)
             if key in seen:
                 continue
@@ -75,6 +117,7 @@ def generate_synthetic(name: str, spec: dict, out_dir: Path, seed: int) -> None:
             "num_records": num_records,
             "key_space": key_space,
             "distribution": spec.get("distribution", "uniform"),
+            "gap_lambda": spec.get("gap_lambda", ""),
             "seed": seed,
             "min_key": min_key,
             "max_key": max_key,

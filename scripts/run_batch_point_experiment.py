@@ -38,6 +38,13 @@ DATASETS = {
         "key_space": 5000000,
         "value_size_bytes": 128,
     },
+    "Syn-P": {
+        "distribution": "poisson",
+        "num_records": 120000,
+        "key_space": 5000000,
+        "gap_lambda": 28,
+        "value_size_bytes": 128,
+    },
     "Syn-G": {
         "distribution": "skewed_gaussian",
         "num_records": 120000,
@@ -412,7 +419,7 @@ def write_report(
         "## 实验设置",
         "",
         "- 目标：将单次 point lookup latency 提升到 batch-level total latency，降低微秒级噪声影响。",
-        "- 数据集：Syn-U, Syn-G, Syn-H。",
+        "- 数据集：Syn-U, Syn-P, Syn-G, Syn-H。",
         f"- Seeds：{', '.join(str(seed) for seed in seeds)}。",
         f"- 每个 run：120,000 records, 20 windows, {queries_per_window} point queries/window。",
         f"- Batch sizes：{', '.join(str(size) for size in batch_sizes)}；另报告 mixed batch-size 训练/测试结果。",

@@ -89,7 +89,7 @@ def plot_feature_ablation(summary: list[dict[str, str]], out_dir: Path) -> None:
 
 def plot_dataset_ablation(rows: list[dict[str, str]], out_dir: Path) -> None:
     plt = setup_matplotlib()
-    datasets = ["Syn-U", "Syn-G", "Syn-H"]
+    datasets = ["Syn-U", "Syn-P", "Syn-G", "Syn-H"]
     settings = ["W", "W+Q", "Full"]
     fig, axes = plt.subplots(1, 2, figsize=(6.8, 2.35), sharey=True)
     width = 0.24
