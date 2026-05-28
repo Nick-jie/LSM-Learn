@@ -161,7 +161,7 @@ def bench_config(dataset: str, seed: int, out_dir: Path) -> dict[str, Any]:
             "read_write_ratio": 1.0,
             "point_ratio": 0.5,
             "range_ratio": 0.5,
-            "point_positive_ratio": 0.8,
+            "point_positive_ratio": 0.5,
             "range_lengths": {
                 "short": [10, 100],
                 "medium": [100, 1000],

@@ -45,7 +45,8 @@ const char* kTraceColumns[] = {
     "candidate_sstables_L1",    "candidate_sstables_L2",
     "candidate_sstables_L3",    "candidate_sstables_L4",
     "candidate_sstables_L5",    "candidate_sstables_L6",
-    "candidate_bytes"};
+    "candidate_bytes",          "point_lookup_kind",
+    "point_lookup_found"};
 
 const char* kStateColumns[] = {
     "run_id",          "dataset",          "workload",
@@ -520,9 +521,11 @@ int main(int argc, char** argv) {
         std::string start_key;
         std::string end_key;
         int range_len = 0;
+        bool intended_positive_lookup = false;
         std::uniform_int_distribution<size_t> key_dist(0, keys.size() - 1);
         if (point) {
           if (unit(rng) < positive_ratio) {
+            intended_positive_lookup = true;
             start_key = keys[key_dist(rng)];
           } else {
             start_key = FixedKey(write_key + key_dist(rng) + query_id);
@@ -607,7 +610,10 @@ int main(int argc, char** argv) {
                   std::to_string(estimate.candidate_sstables_per_level[4]),
                   std::to_string(estimate.candidate_sstables_per_level[5]),
                   std::to_string(estimate.candidate_sstables_per_level[6]),
-                  std::to_string(estimate.candidate_bytes)});
+                  std::to_string(estimate.candidate_bytes),
+                  point ? (intended_positive_lookup ? "positive" : "negative")
+                        : "NA",
+                  point ? (ok ? "1" : "0") : "NA"});
       }
       WriteStateSnapshot(&snapshots, run_id, dataset_name, workload, seed, window,
                          recent_reads, recent_writes, db);

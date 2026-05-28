@@ -25,6 +25,8 @@ DIAGNOSTIC_COLUMNS = {
 
 FEATURE_GROUPS = {
     "feature_query_type": "workload",
+    "feature_point_lookup_positive": "workload",
+    "feature_point_lookup_negative": "workload",
     "feature_range_len": "workload",
     "feature_normalized_key_start": "workload",
     "feature_recent_query_frequency": "workload",
@@ -117,6 +119,12 @@ def main() -> int:
         writes = number(state.get("recent_write_rate"))
         features = {
             "feature_query_type": 1.0 if trace.get("query_type") == "range" else 0.0,
+            "feature_point_lookup_positive": 1.0
+            if trace.get("point_lookup_kind") == "positive"
+            else 0.0,
+            "feature_point_lookup_negative": 1.0
+            if trace.get("point_lookup_kind") == "negative"
+            else 0.0,
             "feature_range_len": number(trace.get("range_len")),
             "feature_normalized_key_start": number(trace.get("key_start")) / max_key,
             "feature_recent_query_frequency": reads,
