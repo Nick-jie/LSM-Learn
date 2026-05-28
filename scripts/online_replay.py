@@ -128,6 +128,7 @@ def run_rq3(config: dict, samples: list[dict[str, str]], out: str) -> None:
                     "RMSE": metrics["RMSE"],
                     "MAPE": metrics["MAPE"],
                     "P95APE": metrics["P95APE"],
+                    "R2": metrics["R2"],
                     "drift_score": drift_score,
                     "feature_shift": feature_shift,
                     "error_degradation": error_degradation,
