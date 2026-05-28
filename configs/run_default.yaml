@@ -32,6 +32,13 @@ workload:
     short: [10, 100]
     medium: [100, 1000]
     long: [1000, 10000]
+    very_long: [10000, 50000]
+  write_burst:
+    enabled: false
+    pre_drift: 0
+    drift: 10
+    post_drift: 0
+    value_size_bytes: 128
 
 drift:
   enabled: true

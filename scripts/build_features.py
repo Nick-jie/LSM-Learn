@@ -47,6 +47,14 @@ FEATURE_GROUPS = {
     "feature_bytes_L5": "structural_levelwise",
     "feature_bytes_L6": "structural_levelwise",
     "feature_candidate_sstables_total": "query_conditioned_structural",
+    "feature_candidate_sstables_L0": "query_conditioned_structural",
+    "feature_candidate_sstables_L1": "query_conditioned_structural",
+    "feature_candidate_sstables_L2": "query_conditioned_structural",
+    "feature_candidate_sstables_L3": "query_conditioned_structural",
+    "feature_candidate_sstables_L4": "query_conditioned_structural",
+    "feature_candidate_sstables_L5": "query_conditioned_structural",
+    "feature_candidate_sstables_L6": "query_conditioned_structural",
+    "feature_candidate_bytes": "query_conditioned_structural",
     "feature_range_overlap_sstables": "query_conditioned_structural",
     "feature_estimated_iterator_count": "query_conditioned_structural",
     "feature_estimated_iterator_merge_fan_in": "query_conditioned_structural",
@@ -117,6 +125,7 @@ def main() -> int:
             "feature_num_files_total": number(state.get("num_files_total")),
             "feature_bytes_total": bytes_total,
             "feature_candidate_sstables_total": number(trace.get("candidate_sstables")),
+            "feature_candidate_bytes": number(trace.get("candidate_bytes")),
             "feature_range_overlap_sstables": number(trace.get("range_overlap_sstables")),
             "feature_estimated_iterator_count": number(trace.get("estimated_iterator_count")),
             "feature_estimated_iterator_merge_fan_in": number(trace.get("iterator_merge_fan_in")),
@@ -130,6 +139,9 @@ def main() -> int:
         for level in range(7):
             features[f"feature_num_files_L{level}"] = number(state.get(f"num_files_L{level}"))
             features[f"feature_bytes_L{level}"] = number(state.get(f"bytes_L{level}"))
+            features[f"feature_candidate_sstables_L{level}"] = number(
+                trace.get(f"candidate_sstables_L{level}")
+            )
 
         latency = number(trace.get("latency_us"))
         row = {

@@ -41,7 +41,11 @@ const char* kTraceColumns[] = {
     "estimated_iterator_count", "actual_iterator_count",
     "iterator_seek_count",      "iterator_next_count",
     "iterator_merge_fan_in",    "scanned_entries",
-    "bytes_read"};
+    "bytes_read",               "candidate_sstables_L0",
+    "candidate_sstables_L1",    "candidate_sstables_L2",
+    "candidate_sstables_L3",    "candidate_sstables_L4",
+    "candidate_sstables_L5",    "candidate_sstables_L6",
+    "candidate_bytes"};
 
 const char* kStateColumns[] = {
     "run_id",          "dataset",          "workload",
@@ -107,6 +111,16 @@ std::string FixedKey(uint64_t value) {
   std::ostringstream out;
   out << std::setw(18) << std::setfill('0') << value;
   return out.str();
+}
+
+uint64_t ParseFixedKey(const std::string& key) {
+  uint64_t value = 0;
+  for (char c : key) {
+    if (c >= '0' && c <= '9') {
+      value = value * 10 + static_cast<uint64_t>(c - '0');
+    }
+  }
+  return value;
 }
 
 [[noreturn]] void Die(const std::string& message) {
@@ -445,7 +459,13 @@ int main(int argc, char** argv) {
     std::vector<std::vector<int>> range_buckets = {
         config.GetIntList("workload.range_lengths.short", {10, 100}),
         config.GetIntList("workload.range_lengths.medium", {100, 1000}),
-        config.GetIntList("workload.range_lengths.long", {1000, 10000})};
+        config.GetIntList("workload.range_lengths.long", {1000, 10000}),
+        config.GetIntList("workload.range_lengths.very_long", {})};
+    range_buckets.erase(std::remove_if(range_buckets.begin(), range_buckets.end(),
+                                       [](const std::vector<int>& bucket) {
+                                         return bucket.empty();
+                                       }),
+                        range_buckets.end());
     for (std::vector<int>& bucket : range_buckets) {
       if (bucket.size() == 1) bucket.push_back(bucket[0]);
       if (bucket[0] > bucket[1]) std::swap(bucket[0], bucket[1]);
@@ -454,7 +474,14 @@ int main(int argc, char** argv) {
         0, range_buckets.size() - 1);
 
     uint64_t query_id = 0;
-    uint64_t write_key = 100000000000000000ULL;
+    uint64_t write_key = ParseFixedKey(keys.back()) + 1;
+    const int burst_pre = config.GetInt("workload.write_burst.pre_drift", 0);
+    const int burst_drift = config.GetInt("workload.write_burst.drift", 10);
+    const int burst_post = config.GetInt("workload.write_burst.post_drift", 0);
+    const int burst_value_size =
+        config.GetInt("workload.write_burst.value_size_bytes", 128);
+    const bool burst_enabled =
+        config.GetBool("workload.write_burst.enabled", false);
     WriteStateSnapshot(&snapshots, run_id, dataset_name, workload, seed, 0, 0, 0,
                        db);
 
@@ -462,11 +489,28 @@ int main(int argc, char** argv) {
       WindowPhase phase = PhaseForWindow(config, window);
       int recent_reads = 0;
       int recent_writes = 0;
-      if (phase.is_drift && config.GetString("drift.scenario", "") != "workload") {
-        for (int i = 0; i < 10; i++) {
-          db->Put(leveldb::WriteOptions(), FixedKey(write_key++), "drift-write");
+      int burst_writes = 0;
+      if (burst_enabled) {
+        if (phase.phase == "pre_drift") {
+          burst_writes = burst_pre;
+        } else if (phase.phase == "drift") {
+          burst_writes = burst_drift;
+        } else {
+          burst_writes = burst_post;
+        }
+      } else if (phase.is_drift &&
+                 config.GetString("drift.scenario", "") != "workload") {
+        burst_writes = 10;
+      }
+      if (burst_writes > 0) {
+        const std::string burst_value(burst_value_size, 'w');
+        for (int i = 0; i < burst_writes; i++) {
+          const std::string key = FixedKey(write_key++);
+          db->Put(leveldb::WriteOptions(), key, burst_value);
+          keys.push_back(key);
           recent_writes++;
         }
+        std::sort(keys.begin(), keys.end());
       }
       for (int q = 0; q < queries_per_window; q++) {
         query_id++;
@@ -552,7 +596,15 @@ int main(int argc, char** argv) {
                   std::to_string(next_count),
                   std::to_string(estimate.estimated_iterator_merge_fan_in),
                   std::to_string(scanned_entries),
-                  "NA"});
+                  "NA",
+                  std::to_string(estimate.candidate_sstables_per_level[0]),
+                  std::to_string(estimate.candidate_sstables_per_level[1]),
+                  std::to_string(estimate.candidate_sstables_per_level[2]),
+                  std::to_string(estimate.candidate_sstables_per_level[3]),
+                  std::to_string(estimate.candidate_sstables_per_level[4]),
+                  std::to_string(estimate.candidate_sstables_per_level[5]),
+                  std::to_string(estimate.candidate_sstables_per_level[6]),
+                  std::to_string(estimate.candidate_bytes)});
       }
       WriteStateSnapshot(&snapshots, run_id, dataset_name, workload, seed, window,
                          recent_reads, recent_writes, db);
