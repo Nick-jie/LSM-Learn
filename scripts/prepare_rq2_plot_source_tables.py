@@ -168,25 +168,20 @@ def range_dataset_metrics(range_out: Path) -> list[dict[str, Any]]:
     return output
 
 
-def batch_point_dataset_metrics(batch_out: Path, split_seeds: list[int]) -> list[dict[str, Any]]:
+def batch_point_dataset_metrics(batch_out: Path, split_seed: int) -> list[dict[str, Any]]:
     output = []
     for dataset in DATASETS:
-        dataset_rows: list[dict[str, str]] = []
-        manifest: dict[str, str] | None = None
+        run_inputs = []
         for samples_path in sorted((batch_out / "per_run").glob(f"{dataset}_s*/batch_features/samples.csv")):
-            run_rows = [
-                row
-                for row in read_csv(samples_path)
-                if row.get("batch_size") == "256"
-            ]
-            dataset_rows.extend(run_rows)
-            manifest = load_manifest(samples_path)
-        if manifest is None or not dataset_rows:
+            run_rows = [row for row in read_csv(samples_path) if row.get("batch_size") == "256"]
+            if run_rows:
+                run_inputs.append((run_rows, load_manifest(samples_path)))
+        if not run_inputs:
             raise FileNotFoundError(f"missing batch point samples for {dataset}")
         for setting in FEATURE_ORDER:
             repeats = [
-                evaluate_rows(dataset_rows, manifest, setting, "xgboost", split_seed)
-                for split_seed in split_seeds
+                evaluate_rows(run_rows, manifest, setting, "xgboost", split_seed)
+                for run_rows, manifest in run_inputs
             ]
             row: dict[str, Any] = {
                 "figure": "Fig2",
@@ -194,8 +189,8 @@ def batch_point_dataset_metrics(batch_out: Path, split_seeds: list[int]) -> list
                 "dataset": dataset,
                 "feature_setting": setting,
                 "num_repeats": len(repeats),
-                "num_samples": len(dataset_rows),
-                "num_test_samples": max(1, len(dataset_rows) - int(0.8 * len(dataset_rows))),
+                "num_samples": sum(len(run_rows) for run_rows, _ in run_inputs),
+                "num_test_samples": sum(max(1, len(run_rows) - int(0.8 * len(run_rows))) for run_rows, _ in run_inputs),
             }
             for metric in ["MAPE", "R2", "MAE", "RMSE", "P95APE"]:
                 stats = summarize_metric([float(item[metric]) for item in repeats])
@@ -359,7 +354,7 @@ def write_report(
         "- Range 实验：每 run 120,000 records, 20 windows, 300 queries/window, point_ratio=0.5, range buckets 为 [10,100], [100,1000], [1000,10000], [10000,25000]。",
         "- Batch point 实验：每 run 120,000 records, 20 windows, 1200 point queries/window, positive:negative 约为 1:1。",
         "- Fig. 1 使用 range query，按 run 内时间切分训练/测试，并在 dataset × seed 上求平均。",
-        "- Fig. 2 使用 batch point lookup，固定 batch_size=256，在每个 dataset 内合并 3 个 seed 后做 80/20 random holdout。",
+        "- Fig. 2 使用 batch point lookup，固定 batch_size=256，对每个 dataset seed 分别做 80/20 random holdout 后求平均。",
         "- Fig. 3 使用 Full feature setting，对 Range 与 BatchPoint-256 分别做 pooled 80/20 random holdout。",
         "- 主指标：MAPE 与 R2。MAE、RMSE、P95APE 保留在 long-format 补充表中。",
         "",
@@ -396,7 +391,7 @@ def write_report(
             "## 绘图建议",
             "",
             "- 正式论文图建议使用 grouped bar chart，误差线推荐使用 mean ± SE；如希望展示跨 seed/split 波动，可使用 mean ± STD。",
-            "- Fig. 1 的误差来自 3 个 dataset-specific seeds；Fig. 2 和 Fig. 3 的误差来自多个 pooled random holdout split。",
+            "- Fig. 1 和 Fig. 2 的误差来自 3 个 dataset-specific seeds；Fig. 3 的误差来自多个 pooled random holdout split。",
             "- MAPE panel 的 Y 轴越低越好；R2 panel 的 Y 轴越高越好。",
             "- Fig. 1 和 Fig. 2 的 X 轴固定为四个数据集，柱为 W/W+G/W+L/W+Q/Full。",
             "- Fig. 3 的 X 轴固定为模型，柱为 Range 和 BatchPoint-256。",
@@ -421,7 +416,7 @@ def main() -> int:
     split_seeds = [int(item.strip()) for item in args.split_seeds.split(",") if item.strip()]
 
     fig1 = range_dataset_metrics(range_out)
-    fig2 = batch_point_dataset_metrics(batch_out, split_seeds)
+    fig2 = batch_point_dataset_metrics(batch_out, args.split_seed)
     fig3 = model_comparison(range_out, batch_out, split_seeds)
     long_rows = fig1 + fig2 + fig3
     write_csv(out_dir / "rq2_figures_long_metrics.csv", long_rows, union_columns(long_rows))
