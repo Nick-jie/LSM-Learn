@@ -6,6 +6,7 @@ import csv
 import statistics
 import sys
 from pathlib import Path
+from typing import Any
 
 from utils.config import load_config
 from utils.io import write_csv
@@ -61,6 +62,49 @@ def window_shift(reference: list[dict[str, str]], current: list[dict[str, str]],
     return score / max(1, len(features))
 
 
+def config_window_range(config: dict[str, Any], key: str) -> tuple[int, int] | None:
+    value = config.get(key)
+    if not isinstance(value, list) or not value:
+        return None
+    if len(value) == 1:
+        return int(value[0]), int(value[0])
+    begin, end = int(value[0]), int(value[1])
+    return (begin, end) if begin <= end else (end, begin)
+
+
+def rows_in_window_range(
+    rows: list[dict[str, str]], window_range: tuple[int, int] | None
+) -> list[dict[str, str]]:
+    if window_range is None:
+        return []
+    begin, end = window_range
+    return [row for row in rows if begin <= int(row["window_id"]) <= end]
+
+
+def recent_context(
+    history_by_window: dict[int, list[dict[str, str]]],
+    window: int,
+    context_size: int,
+) -> list[dict[str, str]]:
+    selected: list[dict[str, str]] = []
+    begin = max(1, window - context_size + 1)
+    for context_window in range(begin, window + 1):
+        selected.extend(history_by_window.get(context_window, []))
+    return selected
+
+
+def summarize_reference_error(pre_errors: list[float]) -> float:
+    if not pre_errors:
+        return 0.0
+    return statistics.mean(pre_errors)
+
+
+def safe_ratio_delta(value: float, baseline: float) -> float:
+    if baseline <= 0.0:
+        return 0.0
+    return max(0.0, (value - baseline) / max(1.0, baseline))
+
+
 def run_rq3(config: dict, samples: list[dict[str, str]], out: str) -> None:
     features = feature_names(samples)
     model_name = config.get("model", "xgboost")
@@ -72,63 +116,88 @@ def run_rq3(config: dict, samples: list[dict[str, str]], out: str) -> None:
     delta_1 = float(detection.get("delta_1", 0.2))
     delta_2 = float(detection.get("delta_2", 0.5))
     context_size = int(detection.get("context_window_size", 10))
+    evaluation_start = int(config.get("evaluation_start_window", 1))
 
     windows = sorted({int(row["window_id"]) for row in samples})
-    train_seed = [row for row in samples if row.get("split") == "train"]
+    windows_by_id = {
+        window: [row for row in samples if int(row["window_id"]) == window]
+        for window in windows
+    }
+    initial_range = config_window_range(config, "initial_train_windows")
+    train_seed = rows_in_window_range(samples, initial_range)
     if not train_seed:
-        train_seed = [row for row in samples if int(row["window_id"]) == windows[0]]
+        train_seed = [row for row in samples if row.get("split") == "train"]
+    if not train_seed and windows:
+        train_seed = list(windows_by_id[windows[0]])
 
     output_rows = []
     for method in methods:
-        train_rows = list(train_seed)
-        context: list[dict[str, str]] = []
+        initial_train = list(train_seed)
+        train_rows = list(initial_train)
+        history_by_window: dict[int, list[dict[str, str]]] = {}
         model = make_regressor(model_name, features)
         timed_fit(model, matrix(train_rows, features), targets(train_rows))
         updates = 0
-        reference = list(train_seed)
+        reference = list(initial_train)
+        pre_errors: list[float] = []
+        drift_detected_at: int | None = None
         for window in windows:
-            current = [row for row in samples if int(row["window_id"]) == window]
+            if window < evaluation_start:
+                history_by_window[window] = list(windows_by_id[window])
+                continue
+            current = list(windows_by_id[window])
             pred, inference_us = timed_predict(model, matrix(current, features))
             y_true = targets(current)
             metrics = regression_metrics(y_true, pred)
             feature_shift = window_shift(reference, current, features)
-            error_degradation = metrics["MAPE"] / max(1.0, statistics.mean([metrics["MAPE"]]))
-            drift_score = lambda_x * feature_shift + lambda_e * min(1.0, error_degradation / 100.0)
+            pre_baseline_mape = summarize_reference_error(pre_errors)
+            error_degradation = safe_ratio_delta(metrics["MAPE"], pre_baseline_mape)
+            drift_score = lambda_x * min(1.0, feature_shift) + lambda_e * min(1.0, error_degradation)
 
             action = "keep"
             update_triggered = False
             update_time = 0.0
+            phase = phase_of(current)
+            if phase == "pre_drift":
+                pre_errors.append(metrics["MAPE"])
             if method == "LL-Periodic" and window % interval == 0:
+                action = "update"
+            elif method == "LL-Always":
                 action = "update"
             elif method == "LL-Full":
                 action = "replace" if drift_score >= delta_2 else "update" if drift_score >= delta_1 else "keep"
+                if action != "keep" and drift_detected_at is None and phase != "pre_drift":
+                    drift_detected_at = window
             if action in {"update", "replace"}:
                 update_triggered = True
                 updates += 1
-                context.extend(current)
-                recent = context[-context_size * max(1, len(current)) :]
-                train_rows = train_rows + recent if action == "replace" else recent
+                history_by_window[window] = current
+                recent = recent_context(history_by_window, window, context_size)
+                train_rows = recent if action == "replace" else initial_train + recent
                 update_time = timed_fit(model, matrix(train_rows, features), targets(train_rows))
                 reference = list(train_rows)
             else:
-                context.extend(current)
+                history_by_window[window] = current
 
             output_rows.append(
                 {
                     "experiment": "rq3",
+                    "run_id": current[0].get("run_id", ""),
                     "dataset": current[0].get("dataset", ""),
+                    "seed": current[0].get("seed", ""),
                     "drift_scenario": config.get("drift_scenario", "mixed"),
                     "query_type": "overall",
                     "method": method,
                     "model": model_name,
                     "window_id": window,
-                    "phase": phase_of(current),
-                    "is_drift_window": "1" if phase_of(current) == "drift" else "0",
+                    "phase": phase,
+                    "is_drift_window": "1" if phase == "drift" else "0",
                     "MAE": metrics["MAE"],
                     "RMSE": metrics["RMSE"],
                     "MAPE": metrics["MAPE"],
                     "P95APE": metrics["P95APE"],
                     "R2": metrics["R2"],
+                    "pre_baseline_MAPE": pre_baseline_mape,
                     "drift_score": drift_score,
                     "feature_shift": feature_shift,
                     "error_degradation": error_degradation,
@@ -138,6 +207,9 @@ def run_rq3(config: dict, samples: list[dict[str, str]], out: str) -> None:
                     "num_train_samples": len(train_rows),
                     "avg_inference_us": inference_us,
                     "number_of_updates": updates,
+                    "detection_delay": ""
+                    if drift_detected_at is None
+                    else max(0, drift_detected_at - int(config.get("drift_start_window", window))),
                 }
             )
     write_csv(out, output_rows, list(output_rows[0].keys()) if output_rows else [])

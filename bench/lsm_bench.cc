@@ -245,6 +245,42 @@ WindowPhase PhaseForWindow(const Config& config, int window) {
   return {"post_drift", false};
 }
 
+size_t PercentileIndex(size_t size, int percent) {
+  if (size <= 1) return 0;
+  percent = std::max(0, std::min(100, percent));
+  return static_cast<size_t>((static_cast<uint64_t>(size - 1) * percent) / 100);
+}
+
+std::pair<size_t, size_t> QueryKeyBounds(const Config& config,
+                                         const WindowPhase& phase,
+                                         size_t key_count) {
+  if (key_count == 0) return {0, 0};
+  const std::string scenario = config.GetString("drift.scenario", "");
+  const bool default_enabled = scenario == "workload" || scenario == "mixed";
+  if (!config.GetBool("workload.hotspot_shift.enabled", default_enabled)) {
+    return {0, key_count - 1};
+  }
+
+  std::vector<int> bounds;
+  if (phase.phase == "pre_drift") {
+    bounds = config.GetIntList("workload.hotspot_shift.pre_drift_percent",
+                               {0, 20});
+  } else if (phase.phase == "drift") {
+    bounds =
+        config.GetIntList("workload.hotspot_shift.drift_percent", {60, 90});
+  } else {
+    bounds = config.GetIntList("workload.hotspot_shift.post_drift_percent",
+                               {60, 90});
+  }
+  if (bounds.size() == 1) bounds.push_back(bounds[0]);
+  if (bounds.empty()) bounds = {0, 100};
+  if (bounds[0] > bounds[1]) std::swap(bounds[0], bounds[1]);
+
+  const size_t begin = PercentileIndex(key_count, bounds[0]);
+  const size_t end = std::max(begin, PercentileIndex(key_count, bounds[1]));
+  return {begin, end};
+}
+
 void WriteHeader(std::ofstream* out, const char* const* columns, size_t count) {
   for (size_t i = 0; i < count; i++) {
     if (i > 0) *out << ",";
@@ -522,7 +558,9 @@ int main(int argc, char** argv) {
         std::string end_key;
         int range_len = 0;
         bool intended_positive_lookup = false;
-        std::uniform_int_distribution<size_t> key_dist(0, keys.size() - 1);
+        const auto query_bounds = QueryKeyBounds(config, phase, keys.size());
+        std::uniform_int_distribution<size_t> key_dist(query_bounds.first,
+                                                       query_bounds.second);
         if (point) {
           if (unit(rng) < positive_ratio) {
             intended_positive_lookup = true;
