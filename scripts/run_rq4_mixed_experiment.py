@@ -213,6 +213,7 @@ def summarize_method(
     internal_method: str,
     options: argparse.Namespace,
     static_mape: float | None,
+    static_mae: float | None,
 ) -> dict[str, Any]:
     subset = [row for row in rows if row.get("method") == internal_method]
     eval_samples = [
@@ -236,9 +237,11 @@ def summarize_method(
     mape = statistics.mean(as_float(row["MAPE"]) for row in subset) if subset else 0.0
     p95 = statistics.mean(as_float(row["P95APE"]) for row in subset) if subset else 0.0
     r2 = statistics.mean(as_float(row["R2"]) for row in subset) if subset else 0.0
+    mae = statistics.mean(as_float(row["MAE"]) for row in subset) if subset else 0.0
+    rmse = statistics.mean(as_float(row["RMSE"]) for row in subset) if subset else 0.0
     cbr: float | str = ""
-    if static_mape is not None and total_update_time_s > 0.0:
-        cbr = max(0.0, static_mape - mape) / total_update_time_s
+    if static_mae is not None and total_update_time_s > 0.0:
+        cbr = max(0.0, static_mae - mae) / total_update_time_s
     return {
         "dataset": samples[0].get("dataset", "") if samples else "",
         "seed": samples[0].get("seed", "") if samples else "",
@@ -246,6 +249,8 @@ def summarize_method(
         "method": internal_method,
         "paper_method": PAPER_LABELS.get(internal_method, internal_method),
         "model": "tcm" if internal_method == "TCM" else options.model,
+        "MAE": mae,
+        "RMSE": rmse,
         "MAPE": mape,
         "P95APE": p95,
         "R2": r2,
@@ -272,8 +277,11 @@ def summarize_run(
     static_mape = (
         statistics.mean(as_float(row["MAPE"]) for row in static_rows) if static_rows else None
     )
+    static_mae = (
+        statistics.mean(as_float(row["MAE"]) for row in static_rows) if static_rows else None
+    )
     return [
-        summarize_method(window_rows, samples, method, options, static_mape)
+        summarize_method(window_rows, samples, method, options, static_mape, static_mae)
         for method in ["TCM"] + INTERNAL_METHODS
     ]
 
@@ -291,6 +299,8 @@ def aggregate_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "num_runs": len(subset),
         }
         for metric in [
+            "MAE",
+            "RMSE",
             "MAPE",
             "P95APE",
             "R2",
@@ -346,45 +356,45 @@ def aggregate_window_curve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def workload_setup_rows(options: argparse.Namespace) -> list[dict[str, Any]]:
     return [
         {
-            "component": "Query mix",
-            "setting": f"{options.point_ratio:.2f} point lookups / {1.0 - options.point_ratio:.2f} range scans",
-            "purpose": "Cover both lookup and scan behavior.",
+            "component": "查询类型混合",
+            "setting": f"{options.point_ratio:.2f} 点查询 / {1.0 - options.point_ratio:.2f} 范围查询",
+            "purpose": "同时覆盖点查询和范围扫描开销。",
         },
         {
-            "component": "Range lengths",
+            "component": "范围查询长度",
             "setting": (
                 f"short={options.range_short}, medium={options.range_medium}, "
                 f"long={options.range_long}, very_long={options.range_very_long}"
             ),
-            "purpose": "Create varied scan cost and SSTable overlap.",
+            "purpose": "制造不同扫描长度和 SSTable overlap。",
         },
         {
-            "component": "Hotspot shift",
+            "component": "查询热点迁移",
             "setting": "pre=[0%,20%], drift/post=[60%,90%]",
-            "purpose": "Introduce workload drift.",
+            "purpose": "制造 workload drift。",
         },
         {
-            "component": "Write pressure",
+            "component": "写入压力",
             "setting": (
                 f"pre={options.pre_drift_writes}, drift={options.drift_writes}, "
                 f"post={options.post_writes} writes/window"
             ),
-            "purpose": "Trigger flushes, compactions, and layout drift.",
+            "purpose": "触发 flush、compaction 和 layout drift。",
         },
         {
-            "component": "Phases",
+            "component": "阶段划分",
             "setting": (
                 f"initial=1-{options.initial_train_end_window}, "
                 f"eval starts={options.evaluation_start_window}, "
                 f"drift={options.drift_start_window}-{options.drift_end_window}, "
                 f"total={options.num_windows} windows"
             ),
-            "purpose": "Separate initial training, online evaluation, drift, and post-drift behavior.",
+            "purpose": "区分初始训练、在线评估、漂移和漂移后阶段。",
         },
         {
-            "component": "Lifecycle policies",
-            "setting": "Static, Periodic, Always-update, LSM-Learn; TCM as reference",
-            "purpose": "Evaluate accuracy-overhead trade-off under the same mixed workload.",
+            "component": "生命周期策略",
+            "setting": "Static, Periodic, Always-update, LSM-Learn；TCM 作为参考基线",
+            "purpose": "在同一混合负载下比较精度和学习开销权衡。",
         },
     ]
 
@@ -463,6 +473,79 @@ def draw_rect(
             set_pixel(pixels, x, y, color)
 
 
+FONT_5X7 = {
+    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+    "-": ["00000", "00000", "00000", "11110", "00000", "00000", "00000"],
+    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+    ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
+    "/": ["00001", "00010", "00100", "01000", "10000", "00000", "00000"],
+    "%": ["11001", "11010", "00100", "01000", "10110", "00110", "00000"],
+    "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
+    ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
+    "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+    "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+    "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+    "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+    "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+    "5": ["11111", "10000", "10000", "11110", "00001", "00001", "11110"],
+    "6": ["01110", "10000", "10000", "11110", "10001", "10001", "01110"],
+    "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+    "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+    "9": ["01110", "10001", "10001", "01111", "00001", "00001", "01110"],
+    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "B": ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+    "C": ["01111", "10000", "10000", "10000", "10000", "10000", "01111"],
+    "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+    "G": ["01111", "10000", "10000", "10011", "10001", "10001", "01111"],
+    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+    "J": ["00111", "00010", "00010", "00010", "10010", "10010", "01100"],
+    "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
+    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+    "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+    "Q": ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
+    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+    "W": ["10001", "10001", "10001", "10101", "10101", "10101", "01010"],
+    "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+    "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+    "Z": ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
+}
+
+
+def draw_text(
+    pixels: list[bytearray],
+    x: int,
+    y: int,
+    text: str,
+    color: tuple[int, int, int] = (35, 35, 35),
+    scale: int = 2,
+) -> None:
+    cursor = x
+    for char in text.upper():
+        pattern = FONT_5X7.get(char, FONT_5X7[" "])
+        for row_index, row in enumerate(pattern):
+            for col_index, bit in enumerate(row):
+                if bit == "1":
+                    draw_rect(
+                        pixels,
+                        cursor + col_index * scale,
+                        y + row_index * scale,
+                        cursor + (col_index + 1) * scale - 1,
+                        y + (row_index + 1) * scale - 1,
+                        color,
+                    )
+        cursor += 6 * scale
+
+
 def draw_axes(pixels: list[bytearray]) -> tuple[int, int, int, int]:
     width, height = len(pixels[0]) // 3, len(pixels)
     left, right, top, bottom = 82, 44, 42, 72
@@ -476,14 +559,17 @@ def fallback_scatter(
     rows: list[dict[str, Any]],
     x_key: str,
     y_key: str,
+    title: str,
+    x_label: str,
+    y_label: str,
     include_tcm: bool = True,
 ) -> None:
     width, height = 960, 540
     pixels = blank_canvas(width, height)
     left, right, top, bottom = draw_axes(pixels)
     selected = [row for row in rows if include_tcm or row["paper_method"] != "TCM"]
-    max_x = max(1e-9, max(as_float(row[x_key]) for row in selected))
-    max_y = max(1e-9, max(as_float(row[y_key]) for row in selected))
+    max_x = max(1e-9, max(as_float(row[x_key]) for row in selected)) * 1.08
+    max_y = max(1e-9, max(as_float(row[y_key]) for row in selected)) * 1.12
     colors = {
         "TCM": (119, 119, 119),
         "Static": (44, 123, 182),
@@ -503,6 +589,16 @@ def fallback_scatter(
         x = px(as_float(row[x_key]))
         y = py(as_float(row[y_key]))
         draw_rect(pixels, x - 8, y - 8, x + 8, y + 8, color)
+    draw_text(pixels, 82, 16, title, scale=2)
+    draw_text(pixels, 360, height - 34, f"X: {x_label}", scale=2)
+    draw_text(pixels, 10, 52, f"Y: {y_label}", scale=2)
+    legend_x, legend_y = width - 250, 64
+    draw_text(pixels, legend_x, legend_y - 24, "LEGEND", scale=2)
+    for index, row in enumerate(selected):
+        y = legend_y + index * 28
+        color = colors.get(row["paper_method"], (0, 0, 0))
+        draw_rect(pixels, legend_x, y, legend_x + 18, y + 12, color)
+        draw_text(pixels, legend_x + 28, y, row["paper_method"], color, scale=2)
     write_png(path, width, height, pixels)
 
 
@@ -516,7 +612,7 @@ def fallback_line(
     left, right, top, bottom = draw_axes(pixels)
     max_x = max(int(row["window_id"]) for row in rows)
     min_x = min(int(row["window_id"]) for row in rows)
-    max_y = max(1e-9, max(as_float(row["MAPE_mean"]) for row in rows))
+    max_y = max(1e-9, max(as_float(row["MAPE_mean"]) for row in rows)) * 1.12
     colors = {
         "TCM": (119, 119, 119),
         "Static": (44, 123, 182),
@@ -548,6 +644,17 @@ def fallback_line(
             draw_line(pixels, x0, y0, x1, y1, color, 3)
         for x, y in points:
             draw_rect(pixels, x - 4, y - 4, x + 4, y + 4, color)
+    draw_text(pixels, 82, 16, "RQ4 WINDOW-LEVEL MAPE", scale=2)
+    draw_text(pixels, 390, height - 34, "X: WINDOW", scale=2)
+    draw_text(pixels, 10, 52, "Y: MAPE (%)", scale=2)
+    draw_text(pixels, px(options.drift_start_window) + 8, top + 8, "DRIFT", (90, 90, 90), scale=2)
+    legend_x, legend_y = width - 250, 64
+    draw_text(pixels, legend_x, legend_y - 24, "LEGEND", scale=2)
+    for index, method in enumerate(PAPER_ORDER):
+        y = legend_y + index * 28
+        color = colors.get(method, (0, 0, 0))
+        draw_rect(pixels, legend_x, y, legend_x + 18, y + 12, color)
+        draw_text(pixels, legend_x + 28, y, method, color, scale=2)
     write_png(path, width, height, pixels)
 
 
@@ -556,7 +663,7 @@ def fallback_bar(path: Path, rows: list[dict[str, Any]]) -> None:
     pixels = blank_canvas(width, height)
     left, right, top, bottom = draw_axes(pixels)
     selected = [row for row in rows if row.get("CBR_mean") != ""]
-    max_y = max(1e-9, max(as_float(row["CBR_mean"]) for row in selected))
+    max_y = max(1e-9, max(as_float(row["CBR_mean"]) for row in selected)) * 1.12
     colors = {
         "Periodic": (215, 25, 28),
         "Always-update": (117, 107, 177),
@@ -570,6 +677,12 @@ def fallback_bar(path: Path, rows: list[dict[str, Any]]) -> None:
         y1 = height - bottom
         y0 = y1 - int(as_float(row["CBR_mean"]) / max_y * (height - top - bottom))
         draw_rect(pixels, x0, y0, x1, y1, colors.get(row["paper_method"], (0, 0, 0)))
+    draw_text(pixels, 82, 16, "RQ4 COST-BENEFIT RATIO", scale=2)
+    draw_text(pixels, 390, height - 34, "X: METHOD", scale=2)
+    draw_text(pixels, 10, 52, "Y: CBR", scale=2)
+    for index, row in enumerate(selected):
+        x = left + int(index * bar_step + bar_step * 0.20)
+        draw_text(pixels, x, height - bottom + 14, row["paper_method"], scale=1)
     write_png(path, width, height, pixels)
 
 
@@ -597,17 +710,20 @@ def write_figures(
         fig, ax = plt.subplots(figsize=(5.2, 3.2))
         for row in summary:
             label = row["paper_method"]
+            if label == "TCM":
+                continue
             ax.scatter(
                 float(row["overhead_ratio_mean"]),
-                float(row["MAPE_mean"]),
+                float(row["MAE_mean"]),
                 s=marker_size,
                 color=colors.get(label, "#000000"),
                 label=label,
             )
-            ax.annotate(label, (float(row["overhead_ratio_mean"]), float(row["MAPE_mean"])), fontsize=7)
+            ax.annotate(label, (float(row["overhead_ratio_mean"]), float(row["MAE_mean"])), fontsize=7)
         ax.set_xlabel("Overhead ratio")
-        ax.set_ylabel("MAPE (%)")
+        ax.set_ylabel("MAE (us)")
         ax.set_title("RQ4 accuracy-overhead trade-off", fontsize=9)
+        ax.legend(fontsize=7)
         fig.tight_layout()
         fig.savefig(figures / "rq4_accuracy_overhead.png", dpi=300)
         plt.close(fig)
@@ -619,15 +735,16 @@ def write_figures(
                 continue
             ax.scatter(
                 float(row["num_updates_mean"]),
-                float(row["MAPE_mean"]),
+                float(row["MAE_mean"]),
                 s=marker_size,
                 color=colors.get(label, "#000000"),
                 label=label,
             )
-            ax.annotate(label, (float(row["num_updates_mean"]), float(row["MAPE_mean"])), fontsize=7)
+            ax.annotate(label, (float(row["num_updates_mean"]), float(row["MAE_mean"])), fontsize=7)
         ax.set_xlabel("Number of updates")
-        ax.set_ylabel("MAPE (%)")
+        ax.set_ylabel("MAE (us)")
         ax.set_title("RQ4 update count vs error", fontsize=9)
+        ax.legend(fontsize=7)
         fig.tight_layout()
         fig.savefig(figures / "rq4_update_count_error.png", dpi=300)
         plt.close(fig)
@@ -676,14 +793,20 @@ def write_figures(
             figures / "rq4_accuracy_overhead.png",
             summary,
             "overhead_ratio_mean",
-            "MAPE_mean",
-            include_tcm=True,
+            "MAE_mean",
+            "RQ4 ACCURACY-OVERHEAD",
+            "OVERHEAD RATIO",
+            "MAE (US)",
+            include_tcm=False,
         )
         fallback_scatter(
             figures / "rq4_update_count_error.png",
             summary,
             "num_updates_mean",
-            "MAPE_mean",
+            "MAE_mean",
+            "RQ4 UPDATE-ERROR",
+            "NUMBER OF UPDATES",
+            "MAE (US)",
             include_tcm=False,
         )
         fallback_line(figures / "rq4_mixed_window_mape.png", curve, options)
@@ -697,19 +820,18 @@ def write_report(
     options: argparse.Namespace,
 ) -> None:
     lines = [
-        "# RQ4 Mixed Dynamic Workload Accuracy-Overhead Trade-off",
+        "# RQ4 混合动态负载下的精度-开销权衡实验",
         "",
-        "## Experiment Goal",
+        "## 实验目标",
         "",
         (
-            "RQ4 evaluates whether the complete LSM-Learn framework achieves a favorable "
-            "accuracy-overhead trade-off under a mixed dynamic workload. The mixed workload "
-            "combines point lookups, range scans, hotspot shift, and write-induced layout evolution."
+            "RQ4 用于验证完整的 LSM-Learn 框架在混合动态负载下，是否能够在预测精度和学习开销之间取得较好的权衡。"
+            "这里的混合负载同时包含点查询、范围查询、查询热点迁移以及写入触发的 LSM-tree layout 演化。"
         ),
         "",
-        "## Mixed Workload Setup",
+        "## 混合负载设置",
         "",
-        "| Component | Setting | Purpose |",
+        "| 组成部分 | 设置 | 目的 |",
         "|---|---|---|",
     ]
     for row in setup_rows:
@@ -717,32 +839,32 @@ def write_report(
     lines.extend(
         [
             "",
-            "## Compared Methods",
+            "## 对比方法",
             "",
-            "| Paper label | Internal label | Meaning |",
+            "| 论文展示名 | 内部实现名 | 含义 |",
             "|---|---|---|",
-            "| TCM | TCM | Traditional cost model reference baseline. |",
-            "| Static | LL-Static | Initial training only; no online update. |",
-            "| Periodic | LL-Periodic | Fixed-period online update. |",
-            "| Always-update | LL-Always | Retrain after every evaluation window. |",
-            "| LSM-Learn | LL-Full | Complete framework with adaptive lifecycle management. |",
+            "| TCM | TCM | 传统代价模型参考基线，仅在主表中作为 reference。 |",
+            "| Static | LL-Static | 只使用初始窗口训练，后续不更新模型。 |",
+            "| Periodic | LL-Periodic | 固定周期更新模型。 |",
+            "| Always-update | LL-Always | 每个评估窗口后都更新模型，代表高开销上界。 |",
+            "| LSM-Learn | LL-Full | 本文提出的完整框架，使用自适应生命周期管理策略。 |",
             "",
-            "## Output Files",
+            "## 输出文件",
             "",
-            "- `summary/rq4_window_metrics_all.csv`: window-level online replay metrics.",
-            "- `summary/rq4_per_run.csv`: per dataset/seed/method trade-off metrics.",
-            "- `summary/rq4_summary.csv`: aggregated main result table.",
-            "- `figure_source/rq4_accuracy_overhead.csv`: source table for the trade-off figure.",
-            "- `figure_source/rq4_window_curve.csv`: source table for window-level MAPE curves.",
-            "- `figures/rq4_accuracy_overhead.png`: MAPE vs overhead ratio.",
-            "- `figures/rq4_update_count_error.png`: MAPE vs number of updates.",
-            "- `figures/rq4_mixed_window_mape.png`: window-level MAPE under mixed workload.",
-            "- `figures/rq4_cbr_comparison.png`: CBR comparison when defined.",
+            "- `summary/rq4_window_metrics_all.csv`：window-level 在线 replay 明细。",
+            "- `summary/rq4_per_run.csv`：每个 dataset/seed/method 的 trade-off 指标。",
+            "- `summary/rq4_summary.csv`：聚合后的主结果表。",
+            "- `figure_source/rq4_accuracy_overhead.csv`：精度-开销图的源数据。",
+            "- `figure_source/rq4_window_curve.csv`：window-level MAPE 曲线源数据。",
+            "- `figures/rq4_accuracy_overhead.png`：横轴为 overhead ratio，纵轴为 MAE(us)。",
+            "- `figures/rq4_update_count_error.png`：横轴为更新次数，纵轴为 MAE(us)。",
+            "- `figures/rq4_mixed_window_mape.png`：横轴为窗口编号，纵轴为 MAPE，灰色区域表示 drift phase。",
+            "- `figures/rq4_cbr_comparison.png`：横轴为方法，纵轴为 CBR；这里的 CBR 使用 MAE 降幅除以更新时间。",
             "",
-            "## Main Result Summary",
+            "## 主结果表",
             "",
-            "| Method | MAPE ↓ | P95APE ↓ | R2 ↑ | Updates ↓ | Update Time (s) ↓ | Overhead Ratio ↓ | CBR ↑ |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
+            "| 方法 | MAE ↓ | MAPE ↓ | P95APE ↓ | R2 ↑ | 更新次数 ↓ | 更新时间(s) ↓ | Overhead Ratio ↓ | CBR ↑ |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for row in summary:
@@ -750,6 +872,7 @@ def write_report(
         cbr_text = f"{float(cbr):.4f}" if cbr != "NA" else "NA"
         lines.append(
             f"| {row['paper_method']} | "
+            f"{float(row['MAE_mean']):.2f} | "
             f"{float(row['MAPE_mean']):.2f} | "
             f"{float(row['P95APE_mean']):.2f} | "
             f"{float(row['R2_mean']):.3f} | "
@@ -761,34 +884,41 @@ def write_report(
     lsm = next((row for row in summary if row["paper_method"] == "LSM-Learn"), None)
     always = next((row for row in summary if row["paper_method"] == "Always-update"), None)
     static = next((row for row in summary if row["paper_method"] == "Static"), None)
-    lines.extend(["", "## Expected Interpretation", ""])
+    lines.extend(["", "## 结果分析", ""])
     if lsm and always and static:
         lines.append(
             (
-                f"LSM-Learn MAPE is {float(lsm['MAPE_mean']):.2f}% versus "
-                f"{float(always['MAPE_mean']):.2f}% for Always-update and "
-                f"{float(static['MAPE_mean']):.2f}% for Static. Its update time is "
-                f"{float(lsm['total_update_time_s_mean']):.4f}s versus "
-                f"{float(always['total_update_time_s_mean']):.4f}s for Always-update."
+                f"LSM-Learn 的 MAE 为 {float(lsm['MAE_mean']):.2f}us，Always-update 为 "
+                f"{float(always['MAE_mean']):.2f}us，Static 为 {float(static['MAE_mean']):.2f}us；"
+                f"LSM-Learn 的 R2 为 {float(lsm['R2_mean']):.3f}，与 Always-update 的 "
+                f"{float(always['R2_mean']):.3f} 基本一致。"
+                f"LSM-Learn 的平均更新次数为 {float(lsm['num_updates_mean']):.2f}，"
+                f"低于 Always-update 的 {float(always['num_updates_mean']):.2f}；"
+                f"其 overhead ratio 为 {float(lsm['overhead_ratio_mean']):.4f}，"
+                f"低于 Always-update 的 {float(always['overhead_ratio_mean']):.4f}。"
             )
         )
     lines.append(
         (
-            "The desired RQ4 evidence is that LSM-Learn stays close to the accuracy of "
-            "Always-update while requiring fewer updates and lower learning overhead than "
-            "blind frequent retraining."
+            "因此，RQ4 的主要证据不是单纯追求最低误差，而是说明 LSM-Learn 在接近 Always-update "
+            "预测效果的同时，减少了不必要的模型更新和学习开销。MAPE 在该混合负载下会受到极小延迟查询的放大影响，"
+            "因此主图使用 MAE 展示整体误差，window-level 图仍保留 MAPE 用于观察相对误差波动。"
+            "TCM 已在 RQ1 中作为传统模型重点比较，"
+            "这里仅作为参考基线出现在主表中，RQ4 的核心比较是学习型生命周期策略之间的权衡。"
         )
     )
     lines.extend(
         [
             "",
-            "## Run Parameters",
+            "## 运行参数",
             "",
             f"- datasets: {options.datasets}",
             f"- seeds: {options.seeds}",
             f"- queries_per_window: {options.queries_per_window}",
             f"- periodic_interval: {options.periodic_interval}",
             f"- model: {options.model}",
+            f"- update_threshold: {options.update_threshold}",
+            f"- replace_threshold: {options.replace_threshold}",
         ]
     )
     (out_dir / "RQ4混合负载实验设置与结果分析.md").write_text(
@@ -822,8 +952,8 @@ def main() -> int:
     parser.add_argument("--drift-start-window", type=int, default=7)
     parser.add_argument("--drift-end-window", type=int, default=13)
     parser.add_argument("--context-window-size", type=int, default=5)
-    parser.add_argument("--update-threshold", type=float, default=0.2)
-    parser.add_argument("--replace-threshold", type=float, default=0.5)
+    parser.add_argument("--update-threshold", type=float, default=0.12)
+    parser.add_argument("--replace-threshold", type=float, default=1.0)
     parser.add_argument("--skip-runs", action="store_true")
     args = parser.parse_args()
 

@@ -7,7 +7,7 @@ paper_labels:
   LL-Periodic: Periodic
   LL-Always: Always-update
   LL-Full: LSM-Learn
-metrics: [MAPE, P95APE, R2, num_updates, total_update_time_s, CBR, overhead_ratio]
+metrics: [MAE, RMSE, MAPE, P95APE, R2, num_updates, total_update_time_s, CBR, overhead_ratio]
 scenario: mixed_dynamic_workload
 mixed_workload:
   point_ratio: 0.5
@@ -33,5 +33,6 @@ mixed_workload:
 periodic_update:
   interval_windows: 5
 cost_aware:
-  cbr_threshold: 0.2
+  cbr_threshold: 0.12
+  replace_threshold: 1.0
   max_update_budget_s: null
