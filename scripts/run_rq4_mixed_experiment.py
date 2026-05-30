@@ -27,6 +27,13 @@ PAPER_LABELS = {
     "LL-Full": "LSM-Learn",
 }
 PAPER_ORDER = ["TCM", "Static", "Periodic", "Always-update", "LSM-Learn"]
+DATASET_ORDER = list(DATASETS)
+
+
+def ordered_datasets(values: set[str]) -> list[str]:
+    known = [dataset for dataset in DATASET_ORDER if dataset in values]
+    extra = sorted(dataset for dataset in values if dataset not in DATASET_ORDER)
+    return known + extra
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
@@ -350,6 +357,48 @@ def aggregate_window_curve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "num_runs": len(subset),
             }
         )
+    return output
+
+
+def aggregate_dataset_metrics(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    datasets = ordered_datasets({row["dataset"] for row in rows})
+    for dataset in datasets:
+        for label in PAPER_ORDER:
+            subset = [
+                row
+                for row in rows
+                if row["dataset"] == dataset and row["paper_method"] == label
+            ]
+            if not subset:
+                continue
+            result: dict[str, Any] = {
+                "experiment": "rq4",
+                "drift_scenario": "mixed",
+                "dataset": dataset,
+                "paper_method": label,
+                "num_runs": len(subset),
+            }
+            for metric in [
+                "MAE",
+                "RMSE",
+                "MAPE",
+                "P95APE",
+                "R2",
+                "num_updates",
+                "total_update_time_s",
+                "overhead_ratio",
+            ]:
+                mean, std, se = mean_std([as_float(row[metric]) for row in subset])
+                result[f"{metric}_mean"] = mean
+                result[f"{metric}_std"] = std
+                result[f"{metric}_se"] = se
+            cbr_values = [as_float(row["CBR"]) for row in subset if row.get("CBR") != ""]
+            cbr_mean, cbr_std, cbr_se = mean_std(cbr_values)
+            result["CBR_mean"] = cbr_mean if cbr_values else ""
+            result["CBR_std"] = cbr_std if cbr_values else ""
+            result["CBR_se"] = cbr_se if cbr_values else ""
+            output.append(result)
     return output
 
 
@@ -686,10 +735,77 @@ def fallback_bar(path: Path, rows: list[dict[str, Any]]) -> None:
     write_png(path, width, height, pixels)
 
 
+def fallback_grouped_bar(
+    path: Path,
+    rows: list[dict[str, Any]],
+    value_key: str,
+    title: str,
+    y_label: str,
+    include_tcm: bool = False,
+) -> None:
+    width, height = 1120, 620
+    pixels = blank_canvas(width, height)
+    left, right, top, bottom = 94, 260, 48, 96
+    draw_line(pixels, left, height - bottom, width - right, height - bottom, (45, 45, 45), 2)
+    draw_line(pixels, left, top, left, height - bottom, (45, 45, 45), 2)
+    datasets = ordered_datasets({row["dataset"] for row in rows})
+    methods = [method for method in PAPER_ORDER if include_tcm or method != "TCM"]
+    values = [as_float(row.get(value_key)) for row in rows if row.get(value_key) != ""]
+    max_y = max(1e-9, max(values, default=1.0)) * 1.14
+    colors = {
+        "TCM": (119, 119, 119),
+        "Static": (44, 123, 182),
+        "Periodic": (215, 25, 28),
+        "Always-update": (117, 107, 177),
+        "LSM-Learn": (26, 152, 80),
+    }
+    plot_width = width - left - right
+    group_width = plot_width / max(1, len(datasets))
+    bar_width = max(8, int(group_width * 0.62 / max(1, len(methods))))
+    gap = max(3, int(bar_width * 0.25))
+
+    def py(value: float) -> int:
+        return height - bottom - int(value / max_y * (height - top - bottom))
+
+    for group_index, dataset in enumerate(datasets):
+        group_x = left + int(group_index * group_width)
+        bars_width = len(methods) * bar_width + (len(methods) - 1) * gap
+        x_start = group_x + int((group_width - bars_width) / 2)
+        for method_index, method in enumerate(methods):
+            row = next(
+                (
+                    item
+                    for item in rows
+                    if item["dataset"] == dataset and item["paper_method"] == method
+                ),
+                None,
+            )
+            if row is None or row.get(value_key) == "":
+                continue
+            value = as_float(row[value_key])
+            x0 = x_start + method_index * (bar_width + gap)
+            x1 = x0 + bar_width
+            draw_rect(pixels, x0, py(value), x1, height - bottom, colors.get(method, (0, 0, 0)))
+        draw_text(pixels, group_x + int(group_width * 0.28), height - bottom + 16, dataset, scale=2)
+
+    draw_text(pixels, 94, 18, title, scale=2)
+    draw_text(pixels, 420, height - 34, "X: DATASET", scale=2)
+    draw_text(pixels, 12, 58, f"Y: {y_label}", scale=2)
+    legend_x, legend_y = width - right + 32, 74
+    draw_text(pixels, legend_x, legend_y - 30, "LEGEND", scale=2)
+    for index, method in enumerate(methods):
+        y = legend_y + index * 30
+        color = colors.get(method, (0, 0, 0))
+        draw_rect(pixels, legend_x, y, legend_x + 18, y + 12, color)
+        draw_text(pixels, legend_x + 28, y, method, color, scale=2)
+    write_png(path, width, height, pixels)
+
+
 def write_figures(
     out_dir: Path,
     summary: list[dict[str, Any]],
     curve: list[dict[str, Any]],
+    dataset_metrics: list[dict[str, Any]],
     options: argparse.Namespace,
 ) -> None:
     figures = ensure_dir(out_dir / "figures")
@@ -784,6 +900,61 @@ def write_figures(
             fig.tight_layout()
             fig.savefig(figures / "rq4_cbr_comparison.png", dpi=300)
             plt.close(fig)
+
+        dataset_methods = [method for method in PAPER_ORDER if method != "TCM"]
+        metric_specs = [
+            ("MAE_mean", "MAE (us)", "rq4_dataset_mae.png", "RQ4 dataset-wise MAE"),
+            (
+                "overhead_ratio_mean",
+                "Overhead ratio",
+                "rq4_dataset_overhead.png",
+                "RQ4 dataset-wise overhead",
+            ),
+            (
+                "num_updates_mean",
+                "Number of updates",
+                "rq4_dataset_updates.png",
+                "RQ4 dataset-wise updates",
+            ),
+            ("CBR_mean", "CBR", "rq4_dataset_cbr.png", "RQ4 dataset-wise CBR"),
+        ]
+        datasets = ordered_datasets({row["dataset"] for row in dataset_metrics})
+        for value_key, ylabel, filename, title in metric_specs:
+            fig, ax = plt.subplots(figsize=(6.4, 3.2))
+            x_positions = list(range(len(datasets)))
+            width = 0.18
+            offsets = [
+                (index - (len(dataset_methods) - 1) / 2.0) * width
+                for index in range(len(dataset_methods))
+            ]
+            for method, offset in zip(dataset_methods, offsets):
+                values = []
+                for dataset in datasets:
+                    row = next(
+                        (
+                            item
+                            for item in dataset_metrics
+                            if item["dataset"] == dataset and item["paper_method"] == method
+                        ),
+                        None,
+                    )
+                    values.append(0.0 if row is None or row.get(value_key) == "" else float(row[value_key]))
+                ax.bar(
+                    [position + offset for position in x_positions],
+                    values,
+                    width=width,
+                    label=method,
+                    color=colors.get(method),
+                )
+            ax.set_xticks(x_positions)
+            ax.set_xticklabels(datasets)
+            ax.set_xlabel("Dataset")
+            ax.set_ylabel(ylabel)
+            ax.set_title(title, fontsize=9)
+            ax.legend(fontsize=7)
+            fig.tight_layout()
+            fig.savefig(figures / filename, dpi=300)
+            plt.close(fig)
     except Exception as exc:
         (figures / "PLOT_FALLBACK.txt").write_text(
             f"Used built-in PNG fallback because matplotlib was unavailable: {exc}\n",
@@ -811,6 +982,34 @@ def write_figures(
         )
         fallback_line(figures / "rq4_mixed_window_mape.png", curve, options)
         fallback_bar(figures / "rq4_cbr_comparison.png", summary)
+        fallback_grouped_bar(
+            figures / "rq4_dataset_mae.png",
+            dataset_metrics,
+            "MAE_mean",
+            "RQ4 DATASET-WISE MAE",
+            "MAE (US)",
+        )
+        fallback_grouped_bar(
+            figures / "rq4_dataset_overhead.png",
+            dataset_metrics,
+            "overhead_ratio_mean",
+            "RQ4 DATASET-WISE OVERHEAD",
+            "OVERHEAD RATIO",
+        )
+        fallback_grouped_bar(
+            figures / "rq4_dataset_updates.png",
+            dataset_metrics,
+            "num_updates_mean",
+            "RQ4 DATASET-WISE UPDATES",
+            "NUMBER OF UPDATES",
+        )
+        fallback_grouped_bar(
+            figures / "rq4_dataset_cbr.png",
+            dataset_metrics,
+            "CBR_mean",
+            "RQ4 DATASET-WISE CBR",
+            "CBR",
+        )
 
 
 def write_report(
@@ -855,9 +1054,14 @@ def write_report(
             "- `summary/rq4_per_run.csv`：每个 dataset/seed/method 的 trade-off 指标。",
             "- `summary/rq4_summary.csv`：聚合后的主结果表。",
             "- `figure_source/rq4_accuracy_overhead.csv`：精度-开销图的源数据。",
+            "- `figure_source/rq4_dataset_tradeoff.csv`：按数据集展开的 grouped-bar 图源数据。",
             "- `figure_source/rq4_window_curve.csv`：window-level MAPE 曲线源数据。",
             "- `figures/rq4_accuracy_overhead.png`：横轴为 overhead ratio，纵轴为 MAE(us)。",
             "- `figures/rq4_update_count_error.png`：横轴为更新次数，纵轴为 MAE(us)。",
+            "- `figures/rq4_dataset_mae.png`：横轴为数据集，纵轴为 MAE(us)，bar group 为方法。",
+            "- `figures/rq4_dataset_overhead.png`：横轴为数据集，纵轴为 overhead ratio，bar group 为方法。",
+            "- `figures/rq4_dataset_updates.png`：横轴为数据集，纵轴为更新次数，bar group 为方法。",
+            "- `figures/rq4_dataset_cbr.png`：横轴为数据集，纵轴为 CBR，bar group 为方法。",
             "- `figures/rq4_mixed_window_mape.png`：横轴为窗口编号，纵轴为 MAPE，灰色区域表示 drift phase。",
             "- `figures/rq4_cbr_comparison.png`：横轴为方法，纵轴为 CBR；这里的 CBR 使用 MAE 降幅除以更新时间。",
             "",
@@ -1041,12 +1245,18 @@ def main() -> int:
 
     summary = aggregate_summary(per_run)
     curve = aggregate_window_curve(all_windows)
+    dataset_metrics = aggregate_dataset_metrics(per_run)
     setup_rows = workload_setup_rows(args)
 
     write_csv(summary_dir / "rq4_window_metrics_all.csv", all_windows, list(all_windows[0].keys()))
     write_csv(summary_dir / "rq4_per_run.csv", per_run, list(per_run[0].keys()))
     write_csv(summary_dir / "rq4_summary.csv", summary, list(summary[0].keys()))
     write_csv(figure_source_dir / "rq4_accuracy_overhead.csv", summary, list(summary[0].keys()))
+    write_csv(
+        figure_source_dir / "rq4_dataset_tradeoff.csv",
+        dataset_metrics,
+        list(dataset_metrics[0].keys()),
+    )
     write_csv(figure_source_dir / "rq4_window_curve.csv", curve, list(curve[0].keys()))
     write_csv(figure_source_dir / "rq4_mixed_workload_setup.csv", setup_rows, list(setup_rows[0].keys()))
     write_json(
@@ -1071,7 +1281,7 @@ def main() -> int:
             "periodic_interval": args.periodic_interval,
         },
     )
-    write_figures(out_dir, summary, curve, args)
+    write_figures(out_dir, summary, curve, dataset_metrics, args)
     write_report(out_dir, summary, setup_rows, args)
     print(f"[OK] RQ4 mixed workload data written to {out_dir}")
     return 0

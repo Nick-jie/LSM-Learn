@@ -12,6 +12,7 @@ Adds an RQ4 experiment runner for evaluating whether the complete LSM-Learn fram
   - Adds TCM as a reference baseline while keeping Static, Periodic, Always-update, and LSM-Learn as the main lifecycle-policy comparison.
   - Exports per-window metrics, per-run trade-off metrics, aggregate summary tables, figure-source CSVs, metadata, and a Markdown experiment report.
   - Produces PNG figures for accuracy-overhead trade-off, update-count/error trade-off, mixed workload window-level MAPE, and CBR comparison.
+  - Adds dataset-wise grouped-bar source data and preview figures for MAE, overhead ratio, update count, and CBR.
   - Includes a built-in PNG fallback for environments without matplotlib, with visible titles, axis labels, and legends.
   - Writes a Chinese Markdown experiment report for direct paper-analysis drafting.
 - Updates `configs/experiments/rq4.yaml`.
