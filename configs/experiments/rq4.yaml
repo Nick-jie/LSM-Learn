@@ -1,9 +1,37 @@
 experiment: rq4
 model: xgboost
 methods: [LL-Static, LL-Periodic, LL-Always, LL-Full]
-metrics: [MAPE, P95APE, CBR, overhead_ratio]
+paper_labels:
+  TCM: TCM
+  LL-Static: Static
+  LL-Periodic: Periodic
+  LL-Always: Always-update
+  LL-Full: LSM-Learn
+metrics: [MAPE, P95APE, R2, num_updates, total_update_time_s, CBR, overhead_ratio]
+scenario: mixed_dynamic_workload
+mixed_workload:
+  point_ratio: 0.5
+  range_ratio: 0.5
+  range_lengths:
+    short: [10, 100]
+    medium: [100, 1000]
+    long: [1000, 10000]
+    very_long: [10000, 25000]
+  hotspot_shift:
+    pre_drift_percent: [0, 20]
+    drift_percent: [60, 90]
+    post_drift_percent: [60, 90]
+  write_burst:
+    pre_drift: 100
+    drift: 1500
+    post_drift: 300
+  windows:
+    initial_train: [1, 4]
+    evaluation_start: 5
+    drift: [7, 13]
+    total: 20
 periodic_update:
-  interval_windows: 10
+  interval_windows: 5
 cost_aware:
-  cbr_threshold: 0.0
+  cbr_threshold: 0.2
   max_update_budget_s: null
